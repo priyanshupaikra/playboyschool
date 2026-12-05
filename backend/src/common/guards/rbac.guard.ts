@@ -1,6 +1,7 @@
-import { CanActivate, ExecutionContext, ForbiddenException, Injectable, SetMetadata } from '@nestjs/common';
+import { CanActivate, ExecutionContext, HttpStatus, Injectable, SetMetadata } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { FastifyRequest } from 'fastify';
+import { ApiException } from '../errors/api-error';
 
 export type XorbayRole =
   | 'HQ_SUPER_ADMIN'
@@ -31,12 +32,12 @@ export class RbacGuard implements CanActivate {
     const role = request.tenantContext?.role as XorbayRole | undefined;
 
     if (!role || !requiredRoles.includes(role)) {
-      throw new ForbiddenException({
-        error: {
-          code: 'FORBIDDEN_ROLE',
-          message: 'Insufficient role permissions for this resource.',
-        },
-      });
+      throw new ApiException(
+        HttpStatus.FORBIDDEN,
+        'FORBIDDEN_ROLE',
+        'Insufficient role permissions for this resource.',
+        { required_roles: requiredRoles, actual_role: role ?? null },
+      );
     }
 
     return true;

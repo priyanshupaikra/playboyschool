@@ -1,17 +1,36 @@
 import type { Config } from 'tailwindcss';
 
 const config: Config = {
+  darkMode: 'class',
   content: ['./src/**/*.{js,ts,jsx,tsx,mdx}'],
   theme: {
     extend: {
+      fontFamily: {
+        sans: ['"Google Sans"', '"Google Sans Flex"', 'sans-serif'],
+        flex: ['"Google Sans Flex"', '"Google Sans"', 'sans-serif'],
+        mono: ['"Google Sans Code"', 'monospace'],
+      },
       colors: {
-        brand: {
-          DEFAULT: '#5563D0',
-          dark: '#434FB5',
+        gemini: {
+          bg: 'var(--g-bg)',
+          surface: 'var(--g-surface)',
+          surfaceAlt: 'var(--g-surface-alt)',
+          elevated: 'var(--g-elevated)',
+          border: 'var(--g-border)',
+          text: 'var(--g-text)',
+          muted: 'var(--g-muted)',
+          primary: 'var(--g-primary)',
+          pill: 'var(--g-pill)',
+          pillText: 'var(--g-pill-text)',
+          hover: 'var(--g-hover)',
         },
         allergy: '#DC2626',
         success: '#16A34A',
         warning: '#F59E0B',
+      },
+      borderRadius: {
+        '3xl': '24px',
+        '4xl': '28px',
       },
     },
   },

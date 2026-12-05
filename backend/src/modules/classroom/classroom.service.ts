@@ -1,0 +1,432 @@
+import { HttpStatus, Injectable } from '@nestjs/common';
+import { ActivityVisibility, AudienceScope, Prisma } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+import { AuditService } from '../../common/audit/audit.service';
+import { ApiException } from '../../common/errors/api-error';
+import { TenantContext } from '../../common/middleware/tenant-context.middleware';
+import { createSignedMediaUrl } from '../../common/security/crypto.util';
+import { PrismaService } from '../../prisma/prisma.service';
+import { RealtimeService } from '../realtime/realtime.module';
+
+@Injectable()
+export class ClassroomService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+    private readonly realtime: RealtimeService,
+  ) {}
+
+  async batchActivities(
+    ctx: TenantContext,
+    input: {
+      student_ids: string[];
+      room_id: string;
+      type: string;
+      data: Record<string, unknown>;
+      visibility: 'FAMILY' | 'STAFF_ONLY';
+      occurred_at?: string;
+      media_ids: string[];
+      client_event_id?: string;
+    },
+  ) {
+    const occurredAt = input.occurred_at ? new Date(input.occurred_at) : new Date();
+    const clientEventId = input.client_event_id ?? randomUUID();
+
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const room = await tx.room.findFirst({
+        where: { id: input.room_id, organizationId: ctx.orgId },
+      });
+      if (!room) {
+        throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Room not found.');
+      }
+
+      // Allergen conflict check for MEAL activities
+      if (input.type === 'MEAL' && Array.isArray(input.data.allergens)) {
+        const mealAllergens = (input.data.allergens as string[]).map((a) => a.toLowerCase());
+        const studentAllergies = await tx.allergy.findMany({
+          where: {
+            organizationId: ctx.orgId,
+            studentId: { in: input.student_ids },
+          },
+        });
+        for (const al of studentAllergies) {
+          const conflicts = al.allergens.filter((a) =>
+            mealAllergens.includes(a.toLowerCase()),
+          );
+          if (conflicts.length > 0) {
+            throw new ApiException(
+              HttpStatus.CONFLICT,
+              'ALLERGEN_CONFLICT',
+              'Meal contains an allergen flagged on student profile.',
+              { student_id: al.studentId, allergens: conflicts },
+            );
+          }
+        }
+      }
+
+      const created = [];
+      for (const studentId of input.student_ids) {
+        const existing = await tx.activity.findUnique({
+          where: {
+            organizationId_clientEventId_studentId: {
+              organizationId: ctx.orgId,
+              clientEventId,
+              studentId,
+            },
+          },
+        });
+        if (existing) {
+          created.push(existing);
+          continue;
+        }
+
+        const act = await tx.activity.create({
+          data: {
+            organizationId: ctx.orgId,
+            branchId: room.branchId,
+            studentId,
+            roomId: room.id,
+            type: input.type,
+            data: input.data as Prisma.InputJsonValue,
+            visibility: input.visibility as ActivityVisibility,
+            status: 'APPROVED',
+            occurredAt,
+            staffId: ctx.userId,
+            clientEventId,
+          },
+        });
+
+        for (const mediaId of input.media_ids) {
+          await tx.activityMedia.create({
+            data: { activityId: act.id, mediaId },
+          });
+        }
+
+        if (input.visibility === 'FAMILY') {
+          await tx.feedItem.create({
+            data: {
+              organizationId: ctx.orgId,
+              branchId: room.branchId,
+              type: input.type,
+              audienceScope: AudienceScope.STUDENT,
+              roomId: room.id,
+              studentId,
+              authorId: ctx.userId,
+              sourceRef: act.id,
+              payload: input.data as Prisma.InputJsonValue,
+              mediaIds: input.media_ids,
+              visibility: ActivityVisibility.FAMILY,
+              status: 'APPROVED',
+            },
+          });
+        }
+
+        created.push(act);
+      }
+
+      this.realtime.emit('feed.new', ctx.orgId, room.branchId, {
+        room_id: room.id,
+        type: input.type,
+        count: created.length,
+      });
+
+      return { activities: created };
+    });
+  }
+
+  async listActivities(
+    ctx: TenantContext,
+    filters: { room_id?: string; student_id?: string; type?: string },
+  ) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const activities = await tx.activity.findMany({
+        where: {
+          organizationId: ctx.orgId,
+          ...(ctx.branchId ? { branchId: ctx.branchId } : {}),
+          ...(filters.room_id ? { roomId: filters.room_id } : {}),
+          ...(filters.student_id ? { studentId: filters.student_id } : {}),
+          ...(filters.type ? { type: filters.type } : {}),
+          deletedAt: null,
+        },
+        orderBy: { occurredAt: 'desc' },
+        take: 100,
+      });
+      return { activities };
+    });
+  }
+
+  async updateActivity(ctx: TenantContext, id: string, data: Record<string, unknown>) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const existing = await tx.activity.findFirst({
+        where: { id, organizationId: ctx.orgId, deletedAt: null },
+      });
+      if (!existing) {
+        throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Activity not found.');
+      }
+
+      if (existing.staffId !== ctx.userId && ctx.role !== 'BRANCH_ADMIN' && ctx.role !== 'HQ_SUPER_ADMIN') {
+        throw new ApiException(HttpStatus.FORBIDDEN, 'FORBIDDEN_ROLE', 'Can only edit own activity.');
+      }
+
+      const ageMs = Date.now() - existing.occurredAt.getTime();
+      if (ageMs > 15 * 60 * 1000 && ctx.role === 'TEACHER') {
+        throw new ApiException(
+          HttpStatus.FORBIDDEN,
+          'FORBIDDEN_ROLE',
+          '15-minute edit window has expired.',
+        );
+      }
+
+      return tx.activity.update({
+        where: { id },
+        data: { data: data as Prisma.InputJsonValue },
+      });
+    });
+  }
+
+  async deleteActivity(ctx: TenantContext, id: string) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const existing = await tx.activity.findFirst({
+        where: { id, organizationId: ctx.orgId, deletedAt: null },
+      });
+      if (!existing) {
+        throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Activity not found.');
+      }
+
+      await tx.activity.update({
+        where: { id },
+        data: { deletedAt: new Date() },
+      });
+
+      await this.audit.logTx(tx, ctx, {
+        entityType: 'activity',
+        entityId: id,
+        action: 'ACTIVITY_SOFT_DELETED',
+        beforeState: { type: existing.type, student_id: existing.studentId },
+      });
+    });
+  }
+
+  async createUploadUrl(
+    ctx: TenantContext,
+    input: { filename: string; kind: string; content_type: string },
+  ) {
+    if (!ctx.branchId) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, 'VALIDATION_ERROR', 'Branch context required.');
+    }
+
+    const mediaId = randomUUID();
+    const s3Key = `orgs/${ctx.orgId}/branches/${ctx.branchId}/${mediaId}-${input.filename}`;
+
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const asset = await tx.mediaAsset.create({
+        data: {
+          id: mediaId,
+          organizationId: ctx.orgId,
+          branchId: ctx.branchId!,
+          s3Key,
+          kind: input.kind,
+          status: 'PENDING_UPLOAD',
+        },
+      });
+
+      return {
+        media_id: asset.id,
+        upload_url: createSignedMediaUrl(`upload/${s3Key}`, 900),
+        expires_in_seconds: 900,
+      };
+    });
+  }
+
+  async completeMediaUpload(ctx: TenantContext, mediaId: string) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const existing = await tx.mediaAsset.findFirst({
+        where: { id: mediaId, organizationId: ctx.orgId },
+      });
+      if (!existing) {
+        throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Media asset not found.');
+      }
+
+      const updated = await tx.mediaAsset.update({
+        where: { id: mediaId },
+        data: { status: 'READY' },
+      });
+
+      return {
+        media_id: updated.id,
+        status: updated.status,
+        signed_url: createSignedMediaUrl(updated.s3Key, 900),
+      };
+    });
+  }
+
+  async tagMilestones(
+    ctx: TenantContext,
+    input: {
+      student_ids: string[];
+      room_id: string;
+      domain: string;
+      title: string;
+      notes?: string;
+      media_ids: string[];
+    },
+  ) {
+    return this.batchActivities(ctx, {
+      student_ids: input.student_ids,
+      room_id: input.room_id,
+      type: 'MILESTONE',
+      data: {
+        domain: input.domain,
+        title: input.title,
+        notes: input.notes ?? null,
+      },
+      visibility: 'FAMILY',
+      media_ids: input.media_ids,
+    });
+  }
+
+  async getStudentAllergies(ctx: TenantContext, studentId: string) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const allergies = await tx.allergy.findMany({
+        where: { studentId, organizationId: ctx.orgId },
+      });
+      return {
+        student_id: studentId,
+        badge_color: '#DC2626',
+        non_dismissible: true,
+        allergies: allergies.map((a) => ({
+          id: a.id,
+          allergens: a.allergens,
+          version: a.version,
+          updated_at: a.updatedAt,
+        })),
+      };
+    });
+  }
+
+  async getStudentMedications(ctx: TenantContext, studentId: string) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const meds = await tx.activity.findMany({
+        where: {
+          studentId,
+          organizationId: ctx.orgId,
+          type: 'MEDS',
+          deletedAt: null,
+        },
+        orderBy: { occurredAt: 'desc' },
+        take: 25,
+      });
+      return { student_id: studentId, medications: meds };
+    });
+  }
+
+  async listIncidents(ctx: TenantContext, studentId?: string) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const incidents = await tx.incident.findMany({
+        where: {
+          organizationId: ctx.orgId,
+          ...(ctx.branchId ? { branchId: ctx.branchId } : {}),
+          ...(studentId ? { studentId } : {}),
+        },
+        include: { addenda: true },
+        orderBy: { occurredAt: 'desc' },
+      });
+      return { incidents };
+    });
+  }
+
+  async createIncident(
+    ctx: TenantContext,
+    input: {
+      student_id: string;
+      type: string;
+      description: string;
+      action_taken: string;
+      occurred_at?: string;
+    },
+  ) {
+    if (!ctx.branchId) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, 'VALIDATION_ERROR', 'Branch context required.');
+    }
+
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const incident = await tx.incident.create({
+        data: {
+          organizationId: ctx.orgId,
+          branchId: ctx.branchId!,
+          studentId: input.student_id,
+          type: input.type,
+          description: input.description,
+          actionTaken: input.action_taken,
+          occurredAt: input.occurred_at ? new Date(input.occurred_at) : new Date(),
+          staffId: ctx.userId,
+        },
+      });
+
+      await this.audit.logTx(tx, ctx, {
+        entityType: 'incident',
+        entityId: incident.id,
+        action: 'INCIDENT_REPORTED',
+        afterState: { student_id: input.student_id, type: input.type },
+      });
+
+      return incident;
+    });
+  }
+
+  async addIncidentAddendum(ctx: TenantContext, incidentId: string, note: string) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const incident = await tx.incident.findFirst({
+        where: { id: incidentId, organizationId: ctx.orgId },
+      });
+      if (!incident) {
+        throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Incident not found.');
+      }
+
+      const addendum = await tx.incidentAddendum.create({
+        data: {
+          incidentId: incident.id,
+          authorId: ctx.userId,
+          note,
+        },
+      });
+
+      await this.audit.logTx(tx, ctx, {
+        entityType: 'incident_addendum',
+        entityId: addendum.id,
+        action: 'INCIDENT_ADDENDUM_APPENDED',
+        afterState: { incident_id: incident.id },
+      });
+
+      return addendum;
+    });
+  }
+
+  async getLessonPlans(ctx: TenantContext, roomId?: string, week?: string) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const branch = ctx.branchId
+        ? await tx.branch.findUnique({ where: { id: ctx.branchId }, select: { settings: true } })
+        : null;
+      const settings = (branch?.settings ?? {}) as Record<string, unknown>;
+      return {
+        room_id: roomId ?? null,
+        week: week ?? new Date().toISOString().slice(0, 10),
+        lesson_plan: settings.lesson_plan ?? { themes: [], activities: [] },
+      };
+    });
+  }
+
+  async getTodayMenu(ctx: TenantContext, roomId?: string) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const branch = ctx.branchId
+        ? await tx.branch.findUnique({ where: { id: ctx.branchId }, select: { settings: true } })
+        : null;
+      const settings = (branch?.settings ?? {}) as Record<string, unknown>;
+      return {
+        date: new Date().toISOString().slice(0, 10),
+        room_id: roomId ?? null,
+        menu: settings.menu ?? { breakfast: [], lunch: [], snack: [] },
+      };
+    });
+  }
+}

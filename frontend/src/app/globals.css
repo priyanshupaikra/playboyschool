@@ -2,7 +2,77 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --g-bg: #ffffff;
+  --g-surface: #f0f4f9;
+  --g-surface-alt: #f8fafd;
+  --g-elevated: #ffffff;
+  --g-border: #dde3ea;
+  --g-text: #1f1f1f;
+  --g-muted: #444746;
+  --g-primary: #0b57d0;
+  --g-pill: #c2e7ff;
+  --g-pill-text: #001d35;
+  --g-hover: #e9eef6;
+}
+
+html.dark {
+  --g-bg: #131314;
+  --g-surface: #1e1f20;
+  --g-surface-alt: #18191a;
+  --g-elevated: #282a2c;
+  --g-border: #3c4043;
+  --g-text: #e3e3e3;
+  --g-muted: #c4c7c5;
+  --g-primary: #a8c7fa;
+  --g-pill: #004a77;
+  --g-pill-text: #c2e7ff;
+  --g-hover: #2d2f31;
+}
+
+html,
 body {
-  background-color: #f8fafc;
-  color: #1f2340;
+  font-family: 'Google Sans', 'Google Sans Flex', sans-serif;
+  font-optical-sizing: auto;
+  font-variation-settings: 'GRAD' 0;
+  background-color: var(--g-bg);
+  color: var(--g-text);
+}
+
+code,
+pre,
+.font-mono,
+.google-sans-code {
+  font-family: 'Google Sans Code', monospace;
+  font-optical-sizing: auto;
+  font-variation-settings: 'MONO' 1;
+}
+
+.google-sans-flex {
+  font-family: 'Google Sans Flex', sans-serif;
+  font-optical-sizing: auto;
+  font-variation-settings: 'slnt' 0, 'wdth' 100, 'ROND' 0;
+}
+
+.material-symbols-outlined {
+  font-family: 'Material Symbols Outlined';
+  font-weight: normal;
+  font-style: normal;
+  font-size: 20px;
+  line-height: 1;
+  letter-spacing: normal;
+  text-transform: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  word-wrap: normal;
+  direction: ltr;
+  -webkit-font-smoothing: antialiased;
+  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+  user-select: none;
+}
+
+.material-symbols-outlined.filled {
+  font-variation-settings: 'FILL' 1, 'wght' 400, 'GRAD' 0, 'opsz' 24;
 }
