@@ -1,0 +1,705 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum Role {
+  HQ_SUPER_ADMIN
+  BRANCH_ADMIN
+  TEACHER
+  STAFF
+  ACCOUNTANT
+  PARENT
+  STUDENT
+}
+
+enum StudentStatus {
+  PROSPECT
+  WAITLISTED
+  ACTIVE
+  WITHDRAWN
+}
+
+enum AttendanceType {
+  CHECK_IN
+  CHECK_OUT
+  TRANSFER_OUT
+  TRANSFER_IN
+  ABSENT
+}
+
+enum ActivityVisibility {
+  FAMILY
+  STAFF_ONLY
+}
+
+enum ActivityStatus {
+  PENDING_REVIEW
+  APPROVED
+}
+
+enum AudienceScope {
+  BRANCH
+  ROOM
+  STUDENT
+  FAMILY
+}
+
+enum ThreadKind {
+  TEACHER
+  STAFF
+  ADMIN
+}
+
+enum LedgerEntryType {
+  DEBIT
+  CREDIT
+  REVERSAL
+}
+
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  OVERDUE
+  VOID
+  REFUNDED
+}
+
+enum InquiryStage {
+  NEW_INQUIRY
+  TOUR_SCHEDULED
+  WAITLISTED
+  OFFER_SENT
+  ENROLLED
+  ARCHIVED
+}
+
+// ==========================================
+// 1. IDENTITY & MULTI-TENANCY
+// ==========================================
+
+model Organization {
+  id         String   @id @default(uuid()) @db.Uuid
+  name       String
+  regionPack String   @default("IN") @map("region_pack")
+  timezone   String   @default("Asia/Kolkata")
+  currency   String   @default("INR")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  branches    Branch[]
+  memberships Membership[]
+
+  @@map("organizations")
+}
+
+model Branch {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  name           String
+  settings       Json     @default("{}")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  memberships  Membership[]
+  rooms        Room[]
+  programs     Program[]
+  students     Student[]
+
+  @@index([organizationId])
+  @@map("branches")
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String?  @unique
+  phone        String?  @unique
+  fullName     String   @map("full_name")
+  passwordHash String?  @map("password_hash")
+  pinHash      String?  @map("pin_hash")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  memberships    Membership[]
+  guardianships  Guardianship[]
+  staffProfile   StaffProfile?
+  deviceSessions DeviceSession[]
+
+  @@map("users")
+}
+
+model Membership {
+  id              String   @id @default(uuid()) @db.Uuid
+  userId          String   @map("user_id") @db.Uuid
+  organizationId  String   @map("organization_id") @db.Uuid
+  branchId        String?  @map("branch_id") @db.Uuid
+  role            Role
+  assignedRoomIds String[] @default([]) @map("assigned_room_ids") @db.Uuid
+
+  user         User         @relation(fields: [userId], references: [id])
+  organization Organization @relation(fields: [organizationId], references: [id])
+  branch       Branch?      @relation(fields: [branchId], references: [id])
+
+  @@unique([userId, organizationId, branchId, role])
+  @@index([organizationId, branchId])
+  @@map("memberships")
+}
+
+model DeviceSession {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  deviceId  String   @map("device_id")
+  platform  String
+  pushToken String?  @map("push_token")
+  lastSeen  DateTime @default(now()) @map("last_seen")
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@unique([userId, deviceId])
+  @@map("device_sessions")
+}
+
+// ==========================================
+// 2. SCHOOL, STUDENTS, GUARDIANS & SAFETY
+// ==========================================
+
+model Room {
+  id               String  @id @default(uuid()) @db.Uuid
+  organizationId   String  @map("organization_id") @db.Uuid
+  branchId         String  @map("branch_id") @db.Uuid
+  name             String
+  ageBand          String  @map("age_band")
+  capacity         Int
+  maxRatio         Int     @map("max_ratio")
+  minQualification String? @map("min_qualification")
+  colorBadge       String? @map("color_badge")
+  isDemo           Boolean @default(false) @map("is_demo")
+
+  branch      Branch           @relation(fields: [branchId], references: [id])
+  assignments RoomAssignment[]
+
+  @@index([organizationId, branchId])
+  @@map("rooms")
+}
+
+model Program {
+  id             String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  branchId       String @map("branch_id") @db.Uuid
+  name           String
+  ageRange       String @map("age_range")
+  capacity       Int
+
+  branch Branch @relation(fields: [branchId], references: [id])
+
+  @@index([organizationId, branchId])
+  @@map("programs")
+}
+
+model Student {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String        @map("organization_id") @db.Uuid
+  branchId       String        @map("branch_id") @db.Uuid
+  firstName      String        @map("first_name")
+  lastName       String        @map("last_name")
+  dob            DateTime      @db.Date
+  status         StudentStatus @default(ACTIVE)
+  photoConsent   Boolean       @default(true) @map("photo_consent")
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  branch           Branch            @relation(fields: [branchId], references: [id])
+  guardianships    Guardianship[]
+  approvedPickups  ApprovedPickup[]
+  allergies        Allergy[]
+  immunizations    Immunization[]
+  roomAssignments  RoomAssignment[]
+  attendanceEvents AttendanceEvent[]
+  activities       Activity[]
+  invoices         Invoice[]
+
+  @@index([organizationId, branchId, status])
+  @@map("students")
+}
+
+model Guardianship {
+  id              String    @id @default(uuid()) @db.Uuid
+  organizationId  String    @map("organization_id") @db.Uuid
+  branchId        String    @map("branch_id") @db.Uuid
+  guardianId      String    @map("guardian_id") @db.Uuid
+  studentId       String    @map("student_id") @db.Uuid
+  canView         Boolean   @default(true) @map("can_view")
+  canPay          Boolean   @default(true) @map("can_pay")
+  canPickup       Boolean   @default(true) @map("can_pickup")
+  isPrimary       Boolean   @default(false) @map("is_primary")
+  sharePct        Decimal   @default(100) @map("share_pct") @db.Decimal(5, 2)
+  approvedByAdmin Boolean   @default(false) @map("approved_by_admin")
+  approvedBy      String?   @map("approved_by") @db.Uuid
+  approvedAt      DateTime? @map("approved_at")
+
+  guardian User    @relation(fields: [guardianId], references: [id])
+  student  Student @relation(fields: [studentId], references: [id])
+
+  @@unique([guardianId, studentId])
+  @@index([organizationId, branchId, studentId])
+  @@map("guardianships")
+}
+
+model ApprovedPickup {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  branchId       String    @map("branch_id") @db.Uuid
+  studentId      String    @map("student_id") @db.Uuid
+  fullName       String    @map("full_name")
+  relation       String
+  phone          String?
+  pinHash        String?   @map("pin_hash")
+  isOneTime      Boolean   @default(false) @map("is_one_time")
+  validDate      DateTime? @map("valid_date") @db.Date
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  student Student @relation(fields: [studentId], references: [id])
+
+  @@index([organizationId, branchId, studentId])
+  @@map("approved_pickups")
+}
+
+model Allergy {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  branchId       String   @map("branch_id") @db.Uuid
+  studentId      String   @map("student_id") @db.Uuid
+  allergens      String[]
+  medicalNotes   Bytes?   @map("medical_notes")
+  version        Int      @default(1)
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  student Student @relation(fields: [studentId], references: [id])
+
+  @@index([organizationId, branchId, studentId])
+  @@map("allergies")
+}
+
+model Immunization {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  branchId       String    @map("branch_id") @db.Uuid
+  studentId      String    @map("student_id") @db.Uuid
+  vaccineName    String    @map("vaccine_name")
+  status         String
+  expiresAt      DateTime? @map("expires_at") @db.Date
+  documentKey    String?   @map("document_key")
+
+  student Student @relation(fields: [studentId], references: [id])
+
+  @@index([organizationId, branchId, studentId])
+  @@map("immunizations")
+}
+
+model RoomAssignment {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  branchId       String    @map("branch_id") @db.Uuid
+  studentId      String    @map("student_id") @db.Uuid
+  roomId         String    @map("room_id") @db.Uuid
+  assignedFrom   DateTime  @default(now()) @map("assigned_from")
+  assignedTo     DateTime? @map("assigned_to")
+
+  student Student @relation(fields: [studentId], references: [id])
+  room    Room    @relation(fields: [roomId], references: [id])
+
+  @@index([organizationId, branchId, studentId])
+  @@index([roomId])
+  @@map("room_assignments")
+}
+
+// ==========================================
+// 3. ATTENDANCE, ACTIVITIES, FEED & INCIDENTS
+// ==========================================
+
+model AttendanceEvent {
+  id             String         @id @default(uuid()) @db.Uuid
+  organizationId String         @map("organization_id") @db.Uuid
+  branchId       String         @map("branch_id") @db.Uuid
+  studentId      String         @map("student_id") @db.Uuid
+  roomId         String         @map("room_id") @db.Uuid
+  type           AttendanceType
+  occurredAt     DateTime       @map("occurred_at")
+  receivedAt     DateTime       @default(now()) @map("received_at")
+  staffId        String?        @map("staff_id") @db.Uuid
+  deviceId       String?        @map("device_id")
+  pickupId       String?        @map("pickup_id") @db.Uuid
+  healthNote     Json?          @map("health_note")
+  clientEventId  String         @map("client_event_id") @db.Uuid
+
+  student Student @relation(fields: [studentId], references: [id])
+
+  @@unique([organizationId, clientEventId])
+  @@index([organizationId, branchId, roomId, occurredAt])
+  @@map("attendance_events")
+}
+
+model Activity {
+  id             String             @id @default(uuid()) @db.Uuid
+  organizationId String             @map("organization_id") @db.Uuid
+  branchId       String             @map("branch_id") @db.Uuid
+  studentId      String             @map("student_id") @db.Uuid
+  roomId         String             @map("room_id") @db.Uuid
+  type           String
+  data           Json
+  visibility     ActivityVisibility @default(FAMILY)
+  status         ActivityStatus     @default(APPROVED)
+  occurredAt     DateTime           @map("occurred_at")
+  staffId        String             @map("staff_id") @db.Uuid
+  clientEventId  String             @map("client_event_id") @db.Uuid
+  deletedAt      DateTime?          @map("deleted_at")
+
+  student Student         @relation(fields: [studentId], references: [id])
+  media   ActivityMedia[]
+
+  @@unique([organizationId, clientEventId, studentId])
+  @@index([organizationId, branchId, studentId, occurredAt])
+  @@map("activities")
+}
+
+model MediaAsset {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  branchId       String   @map("branch_id") @db.Uuid
+  s3Key          String   @map("s3_key")
+  kind           String
+  status         String   @default("UPLOADED")
+  width          Int?
+  height         Int?
+  durationSec    Int?     @map("duration_sec")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  activities ActivityMedia[]
+
+  @@index([organizationId, branchId])
+  @@map("media_assets")
+}
+
+model ActivityMedia {
+  activityId String @map("activity_id") @db.Uuid
+  mediaId    String @map("media_id") @db.Uuid
+
+  activity Activity   @relation(fields: [activityId], references: [id])
+  media    MediaAsset @relation(fields: [mediaId], references: [id])
+
+  @@id([activityId, mediaId])
+  @@map("activity_media")
+}
+
+model FeedItem {
+  id             String             @id @default(uuid()) @db.Uuid
+  organizationId String             @map("organization_id") @db.Uuid
+  branchId       String             @map("branch_id") @db.Uuid
+  type           String
+  audienceScope  AudienceScope      @map("audience_scope")
+  roomId         String?            @map("room_id") @db.Uuid
+  studentId      String?            @map("student_id") @db.Uuid
+  authorId       String             @map("author_id") @db.Uuid
+  sourceRef      String?            @map("source_ref")
+  payload        Json
+  mediaIds       String[]           @default([]) @map("media_ids") @db.Uuid
+  visibility     ActivityVisibility @default(FAMILY)
+  status         ActivityStatus     @default(APPROVED)
+  createdAt      DateTime           @default(now()) @map("created_at")
+
+  @@index([branchId, audienceScope, roomId, createdAt(sort: Desc)])
+  @@index([studentId, createdAt(sort: Desc)])
+  @@map("feed_items")
+}
+
+model Incident {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  branchId       String    @map("branch_id") @db.Uuid
+  studentId      String    @map("student_id") @db.Uuid
+  type           String
+  description    String
+  actionTaken    String    @map("action_taken")
+  occurredAt     DateTime  @map("occurred_at")
+  staffId        String    @map("staff_id") @db.Uuid
+  acknowledgedBy String?   @map("acknowledged_by") @db.Uuid
+  acknowledgedAt DateTime? @map("acknowledged_at")
+
+  addenda IncidentAddendum[]
+
+  @@index([organizationId, branchId, studentId])
+  @@map("incidents")
+}
+
+model IncidentAddendum {
+  id         String   @id @default(uuid()) @db.Uuid
+  incidentId String   @map("incident_id") @db.Uuid
+  authorId   String   @map("author_id") @db.Uuid
+  note       String
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  incident Incident @relation(fields: [incidentId], references: [id])
+
+  @@map("incident_addenda")
+}
+
+// ==========================================
+// 4. WORKFORCE & CREDENTIALS
+// ==========================================
+
+model StaffProfile {
+  id             String  @id @default(uuid()) @db.Uuid
+  organizationId String  @map("organization_id") @db.Uuid
+  branchId       String  @map("branch_id") @db.Uuid
+  userId         String  @unique @map("user_id") @db.Uuid
+  isQualified    Boolean @default(true) @map("is_qualified")
+
+  user        User         @relation(fields: [userId], references: [id])
+  credentials Credential[]
+  timeEntries TimeEntry[]
+
+  @@index([organizationId, branchId])
+  @@map("staff_profiles")
+}
+
+model Credential {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  branchId       String   @map("branch_id") @db.Uuid
+  staffId        String   @map("staff_id") @db.Uuid
+  name           String
+  expiresAt      DateTime @map("expires_at") @db.Date
+
+  staff StaffProfile @relation(fields: [staffId], references: [id])
+
+  @@index([organizationId, branchId, expiresAt])
+  @@map("credentials")
+}
+
+model TimeEntry {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  branchId       String    @map("branch_id") @db.Uuid
+  staffId        String    @map("staff_id") @db.Uuid
+  roomId         String?   @map("room_id") @db.Uuid
+  clockIn        DateTime  @map("clock_in")
+  clockOut       DateTime? @map("clock_out")
+  source         String
+  deviceId       String?   @map("device_id")
+
+  staff StaffProfile @relation(fields: [staffId], references: [id])
+
+  @@index([organizationId, branchId, staffId, clockIn])
+  @@map("time_entries")
+}
+
+// ==========================================
+// 5. BILLING, FINTECH & LEDGER
+// ==========================================
+
+model TuitionPlan {
+  id             String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  branchId       String @map("branch_id") @db.Uuid
+  name           String
+  frequency      String
+  amountMinor    BigInt @map("amount_minor")
+  currency       String
+
+  @@index([organizationId, branchId])
+  @@map("tuition_plans")
+}
+
+model Invoice {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String        @map("organization_id") @db.Uuid
+  branchId       String        @map("branch_id") @db.Uuid
+  studentId      String        @map("student_id") @db.Uuid
+  status         InvoiceStatus @default(DRAFT)
+  totalMinor     BigInt        @map("total_minor")
+  currency       String
+  dueDate        DateTime      @map("due_date") @db.Date
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  student         Student          @relation(fields: [studentId], references: [id])
+  lines           InvoiceLine[]
+  payments        Payment[]
+  autopayAttempts AutopayAttempt[]
+
+  @@index([organizationId, branchId, status, dueDate])
+  @@map("invoices")
+}
+
+model InvoiceLine {
+  id          String @id @default(uuid()) @db.Uuid
+  invoiceId   String @map("invoice_id") @db.Uuid
+  description String
+  amountMinor BigInt @map("amount_minor")
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id])
+
+  @@map("invoice_lines")
+}
+
+model PaymentMethod {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  branchId       String   @map("branch_id") @db.Uuid
+  payerId        String   @map("payer_id") @db.Uuid
+  provider       String
+  pspToken       String   @map("psp_token")
+  isAutopay      Boolean  @default(false) @map("is_autopay")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, branchId, payerId])
+  @@map("payment_methods")
+}
+
+model Payment {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  branchId       String   @map("branch_id") @db.Uuid
+  invoiceId      String   @map("invoice_id") @db.Uuid
+  payerId        String   @map("payer_id") @db.Uuid
+  amountMinor    BigInt   @map("amount_minor")
+  providerRef    String?  @map("provider_ref")
+  status         String
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id])
+
+  @@index([organizationId, branchId, invoiceId])
+  @@map("payments")
+}
+
+model LedgerEntry {
+  id             String          @id @default(uuid()) @db.Uuid
+  organizationId String          @map("organization_id") @db.Uuid
+  branchId       String          @map("branch_id") @db.Uuid
+  invoiceId      String?         @map("invoice_id") @db.Uuid
+  payerId        String          @map("payer_id") @db.Uuid
+  entryType      LedgerEntryType @map("entry_type")
+  amountMinor    BigInt          @map("amount_minor")
+  currency       String
+  reason         String?
+  createdAt      DateTime        @default(now()) @map("created_at")
+
+  @@index([organizationId, branchId, payerId, createdAt])
+  @@map("ledger_entries")
+}
+
+model AutopayAttempt {
+  id            String   @id @default(uuid()) @db.Uuid
+  invoiceId     String   @map("invoice_id") @db.Uuid
+  attemptNumber Int      @map("attempt_number")
+  status        String
+  errorCode     String?  @map("error_code")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id])
+
+  @@map("autopay_attempts")
+}
+
+model WebhookEvent {
+  id              String   @id @default(uuid()) @db.Uuid
+  provider        String
+  providerEventId String   @map("provider_event_id")
+  payload         Json
+  processedAt     DateTime @default(now()) @map("processed_at")
+
+  @@unique([provider, providerEventId])
+  @@map("webhook_events")
+}
+
+// ==========================================
+// 6. ADMISSIONS, MESSAGING & AUDIT
+// ==========================================
+
+model Inquiry {
+  id             String       @id @default(uuid()) @db.Uuid
+  organizationId String       @map("organization_id") @db.Uuid
+  branchId       String       @map("branch_id") @db.Uuid
+  parentName     String       @map("parent_name")
+  parentEmail    String       @map("parent_email")
+  studentName    String       @map("student_name")
+  stage          InquiryStage @default(NEW_INQUIRY)
+  siblingEnrolled Boolean     @default(false) @map("sibling_enrolled")
+  desiredStart   DateTime?    @map("desired_start") @db.Date
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  @@index([organizationId, branchId, stage])
+  @@map("inquiries")
+}
+
+model Thread {
+  id             String     @id @default(uuid()) @db.Uuid
+  organizationId String     @map("organization_id") @db.Uuid
+  branchId       String     @map("branch_id") @db.Uuid
+  kind           ThreadKind
+  studentId      String?    @map("student_id") @db.Uuid
+  familyId       String?    @map("family_id") @db.Uuid
+  createdAt      DateTime   @default(now()) @map("created_at")
+
+  messages Message[]
+
+  @@index([organizationId, branchId, studentId])
+  @@map("threads")
+}
+
+model Message {
+  id             String    @id @default(uuid()) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  branchId       String    @map("branch_id") @db.Uuid
+  threadId       String    @map("thread_id") @db.Uuid
+  senderId       String    @map("sender_id") @db.Uuid
+  topic          String    @default("General")
+  body           String
+  isUrgent       Boolean   @default(false) @map("is_urgent")
+  deletedAt      DateTime? @map("deleted_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+
+  thread Thread @relation(fields: [threadId], references: [id])
+
+  @@index([threadId, createdAt])
+  @@map("messages")
+}
+
+model AuditLog {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  branchId       String?  @map("branch_id") @db.Uuid
+  actorId        String   @map("actor_id") @db.Uuid
+  actorRole      String   @map("actor_role")
+  entityType     String   @map("entity_type")
+  entityId       String   @map("entity_id") @db.Uuid
+  action         String
+  beforeState    Json?    @map("before_state")
+  afterState     Json?    @map("after_state")
+  reason         String?
+  ipAddress      String?  @map("ip_address")
+  deviceId       String?  @map("device_id")
+  prevHash       String?  @map("prev_hash")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, branchId, createdAt])
+  @@map("audit_log")
+}
+
+model SyncReceipt {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  clientEventId  String   @map("client_event_id") @db.Uuid
+  result         Json
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@unique([organizationId, clientEventId])
+  @@map("sync_receipts")
+}
