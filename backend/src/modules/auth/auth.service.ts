@@ -26,6 +26,40 @@ export class AuthService {
     otp?: string;
     branch_id?: string;
   }) {
+    const envSuperEmail = process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase();
+    const envSuperPass = process.env.SUPER_ADMIN_PASSWORD;
+    if (
+      envSuperEmail &&
+      envSuperPass &&
+      input.email?.trim().toLowerCase() === envSuperEmail
+    ) {
+      if (input.password !== envSuperPass) {
+        throw new ApiException(HttpStatus.UNAUTHORIZED, 'UNAUTHORIZED', 'Invalid credentials.');
+      }
+      const org = await this.prisma.organization.findFirst();
+      const branch = org
+        ? await this.prisma.branch.findFirst({ where: { organizationId: org.id } })
+        : null;
+      const superUser = await this.prisma.user.upsert({
+        where: { email: envSuperEmail },
+        update: {
+          fullName: process.env.SUPER_ADMIN_NAME || 'Platform Super Admin',
+        },
+        create: {
+          email: envSuperEmail,
+          fullName: process.env.SUPER_ADMIN_NAME || 'Platform Super Admin',
+          passwordHash: hashSecret(envSuperPass),
+        },
+      });
+      return this.issueTokenPair({
+        userId: superUser.id,
+        orgId: org?.id ?? '00000000-0000-0000-0000-000000000001',
+        branchId: branch?.id ?? null,
+        role: 'HQ_SUPER_ADMIN',
+        branchIds: branch ? [branch.id] : [],
+      });
+    }
+
     const user = await this.prisma.user.findFirst({
       where: input.email ? { email: input.email } : { phone: input.phone },
       include: { memberships: true },
@@ -97,7 +131,20 @@ export class AuthService {
   }
 
   async handleOtp(input: { email?: string; phone?: string; code?: string }) {
-    const identifier = (input.email ?? input.phone)!;
+    const identifier = (input.email ?? input.phone)!.trim();
+
+    const registeredUser = await this.prisma.user.findFirst({
+      where: input.email ? { email: identifier } : { phone: identifier },
+      include: { memberships: true },
+    });
+
+    if (!registeredUser || registeredUser.memberships.length === 0) {
+      throw new ApiException(
+        HttpStatus.NOT_FOUND,
+        'NOT_FOUND',
+        input.phone ? 'This phone number is not registered.' : 'This email is not registered.',
+      );
+    }
 
     if (!input.code) {
       const code = String(randomInt(100000, 999999));
@@ -111,8 +158,8 @@ export class AuthService {
     }
 
     return this.login({
-      email: input.email,
-      phone: input.phone,
+      email: input.email ? identifier : undefined,
+      phone: input.phone ? identifier : undefined,
       otp: input.code,
     });
   }
@@ -250,6 +297,11 @@ export class AuthService {
         where: { userId: ctx.userId, organizationId: ctx.orgId },
       });
 
+      const organization = await tx.organization.findUnique({
+        where: { id: ctx.orgId },
+        select: { id: true, name: true },
+      });
+
       const branch = ctx.branchId
         ? await tx.branch.findUnique({
             where: { id: ctx.branchId },
@@ -261,11 +313,22 @@ export class AuthService {
         memberships.find((m) => m.branchId === ctx.branchId && m.role === ctx.role) ??
         memberships[0];
 
+      const guardianship =
+        ctx.role === 'PARENT'
+          ? await tx.guardianship.findFirst({
+              where: { guardianId: ctx.userId, organizationId: ctx.orgId },
+              orderBy: { approvedByAdmin: 'desc' },
+            })
+          : null;
+
       return {
         user,
         organization_id: ctx.orgId,
+        organization_name: organization?.name ?? null,
         branch_id: ctx.branchId,
+        branch_name: branch?.name ?? null,
         role: ctx.role,
+        parent_relation: guardianship?.relation ?? null,
         assigned_room_ids: activeMembership?.assignedRoomIds ?? [],
         branch_ids: ctx.branchIds,
         feature_flags: branch?.settings ?? {},

@@ -4,6 +4,11 @@ import { AppModule } from './app.module';
 import { ApiExceptionFilter } from './common/filters/api-exception.filter';
 
 async function bootstrap() {
+  // Ensure Prisma BigInt fields serialize cleanly to JSON numbers
+  (BigInt.prototype as unknown as { toJSON?: () => number }).toJSON = function () {
+    return Number(this);
+  };
+
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
     new FastifyAdapter({ logger: true }),

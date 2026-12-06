@@ -2,12 +2,37 @@
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import React, { useState } from 'react';
+import { BroadcastComposer } from '../../components/BroadcastComposer';
 import { Icon } from '../../components/Icon';
-import { NotebookShell, StudioAction } from '../../components/NotebookShell';
-import { apiFetch, PortalRole } from '../../lib/api';
+import { NotebookShell } from '../../components/NotebookShell';
+import { apiFetch, getSession, PortalRole } from '../../lib/api';
 
-type SuperTab = 'overview' | 'schools' | 'users' | 'audit';
+type SuperTab = 'overview' | 'schools' | 'users' | 'broadcast' | 'audit' | 'profile';
 type SuperModal = null | 'onboard' | 'branch' | 'user';
+
+function generateAdminPassword(): string {
+  const upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const lower = 'abcdefghijklmnopqrstuvwxyz';
+  const symbols = '@#$%&*';
+  const digits = '0123456789';
+  let pwd = upper[Math.floor(Math.random() * upper.length)];
+  for (let i = 0; i < 4; i++) {
+    pwd += lower[Math.floor(Math.random() * lower.length)];
+  }
+  pwd += symbols[Math.floor(Math.random() * symbols.length)];
+  for (let i = 0; i < 4; i++) {
+    pwd += digits[Math.floor(Math.random() * digits.length)];
+  }
+  return pwd;
+}
+
+interface SchoolDataResponse {
+  students: Array<{ id: string; school: string; student_code: string | null; name: string; status: string; room: string; parent_count: number }>;
+  parents: Array<{ id: string; school: string; name: string; email: string | null; phone: string | null; relation: string; student: string; student_code: string | null; approved: boolean }>;
+  rooms: Array<{ id: string; school: string; name: string; class_code: string | null; age_band: string; capacity: number; max_ratio: number; base_fee_minor: number }>;
+  invoices: Array<{ id: string; school: string; student: string; status: string; total_minor: number; currency: string; due_date: string }>;
+  staff: Array<{ id: string; school: string; name: string; email: string | null; is_qualified: boolean; credentials_count: number }>;
+}
 
 interface OverviewResponse {
   kpis: {
@@ -32,7 +57,7 @@ interface SchoolItem {
     room_count: number;
     student_count: number;
     staff_and_member_count: number;
-    rooms: Array<{ id: string; name: string; age_band: string; capacity: number; max_ratio: number }>;
+    rooms: Array<{ id: string; name: string; class_code?: string | null; age_band: string; capacity: number; max_ratio: number }>;
   }>;
 }
 
@@ -54,12 +79,23 @@ interface AuditItem {
 export default function SuperAdminPage() {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<SuperTab>('overview');
+  const [selectedSchoolId, setSelectedSchoolId] = useState<string | null>(null);
+  const [schoolDetailTab, setSchoolDetailTab] = useState<'rooms' | 'students' | 'parents' | 'staff' | 'invoices'>('rooms');
+  const [selectedSuperRoomId, setSelectedSuperRoomId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [modal, setModal] = useState<SuperModal>(null);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [issuedCredentials, setIssuedCredentials] = useState<{
+    schoolName: string;
+    roleTitle: string;
+    fullName: string;
+    email: string;
+    password: string;
+  } | null>(null);
+  const [adminTitle, setAdminTitle] = useState<'Director' | 'Founder' | 'Principal'>('Director');
 
-  // Dynamic 4-Step Play School Onboarding State
-  const [onboardStep, setOnboardStep] = useState<1 | 2 | 3 | 4>(1);
+  // 3-Step Play School Onboarding State
+  const [onboardStep, setOnboardStep] = useState<1 | 2>(1);
   const [onboardForm, setOnboardForm] = useState({
     school_name: '',
     region_pack: 'IN' as 'IN' | 'US' | 'UK' | 'AE',
@@ -68,13 +104,10 @@ export default function SuperAdminPage() {
     branch_name: 'Main Campus',
     quiet_hours_start: '21:00',
     quiet_hours_end: '07:00',
-    rooms: [
-      { name: 'Infant Care', age_band: '0-1y', capacity: 8, max_ratio: 3 },
-      { name: 'Toddler Room', age_band: '1-3y', capacity: 12, max_ratio: 6 },
-    ],
+    rooms: [] as Array<{ name: string; age_band: string; capacity: number; max_ratio: number }>,
     admin_name: '',
     admin_email: '',
-    admin_password: '',
+    admin_password: generateAdminPassword(),
   });
 
   const [branchTargetOrgId, setBranchTargetOrgId] = useState<string>('');
@@ -113,6 +146,17 @@ export default function SuperAdminPage() {
     retry: false,
   });
 
+  const schoolDataQuery = useQuery({
+    queryKey: ['super-admin-school-data', selectedSchoolId],
+    queryFn: () =>
+      apiFetch<SchoolDataResponse>(
+        `/super-admin/school-data${selectedSchoolId ? `?orgId=${selectedSchoolId}` : ''}`,
+        { roleOverride: 'HQ_SUPER_ADMIN' },
+      ),
+    enabled: Boolean(selectedSchoolId),
+    retry: false,
+  });
+
   const notify = (type: 'ok' | 'err', text: string) => {
     setToast({ type, text });
     setTimeout(() => setToast(null), 4000);
@@ -139,6 +183,10 @@ export default function SuperAdminPage() {
 
   const handleOnboardSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const submittedSchool = onboardForm.school_name;
+    const submittedName = onboardForm.admin_name;
+    const submittedEmail = onboardForm.admin_email;
+    const submittedPassword = onboardForm.admin_password;
     try {
       await apiFetch('/super-admin/onboard', {
         method: 'POST',
@@ -147,6 +195,13 @@ export default function SuperAdminPage() {
       });
       setModal(null);
       setOnboardStep(1);
+      setIssuedCredentials({
+        schoolName: submittedSchool,
+        roleTitle: adminTitle,
+        fullName: submittedName,
+        email: submittedEmail,
+        password: submittedPassword,
+      });
       setOnboardForm({
         school_name: '',
         region_pack: 'IN',
@@ -155,14 +210,14 @@ export default function SuperAdminPage() {
         branch_name: 'Main Campus',
         quiet_hours_start: '21:00',
         quiet_hours_end: '07:00',
-        rooms: [{ name: 'Toddler Room', age_band: '1-3y', capacity: 12, max_ratio: 6 }],
+        rooms: [],
         admin_name: '',
         admin_email: '',
-        admin_password: '',
+        admin_password: generateAdminPassword(),
       });
       refreshAll();
       setTab('schools');
-      notify('ok', 'New play school onboarded and ready!');
+      notify('ok', 'New play school onboarded and credentials generated!');
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Could not onboard play school.');
     }
@@ -187,6 +242,7 @@ export default function SuperAdminPage() {
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    const targetOrg = schools.find((s) => s.id === (userForm.organization_id || schools[0]?.id));
     try {
       await apiFetch('/super-admin/users', {
         method: 'POST',
@@ -201,6 +257,15 @@ export default function SuperAdminPage() {
           pin: userForm.pin || undefined,
         }),
       });
+      if (userForm.email && userForm.password) {
+        setIssuedCredentials({
+          schoolName: targetOrg?.name ?? 'Play School',
+          roleTitle: userForm.role === 'BRANCH_ADMIN' ? 'Director / Principal' : userForm.role,
+          fullName: userForm.full_name,
+          email: userForm.email,
+          password: userForm.password,
+        });
+      }
       setModal(null);
       setUserForm({
         full_name: '',
@@ -219,63 +284,47 @@ export default function SuperAdminPage() {
     }
   };
 
-  const studioActions: StudioAction[] = [
-    {
-      id: 'onboard',
-      label: 'Onboard School',
-      icon: 'domain_add',
-      onClick: () => {
-        setOnboardStep(1);
-        setModal('onboard');
-      },
-    },
-    {
-      id: 'branch',
-      label: 'Add Branch',
-      icon: 'add_business',
-      onClick: () => {
-        setBranchTargetOrgId(schools[0]?.id ?? '');
-        setModal('branch');
-      },
-    },
-    {
-      id: 'user',
-      label: 'Create User',
-      icon: 'person_add',
-      onClick: () => {
-        setUserForm((f) => ({ ...f, organization_id: schools[0]?.id ?? '' }));
-        setModal('user');
-      },
-    },
-    { id: 'refresh', label: 'Refresh Data', icon: 'refresh', onClick: refreshAll },
-  ];
-
   const navItems: Array<{ id: SuperTab; label: string; icon: string; count?: number }> = [
     { id: 'overview', label: 'Overview', icon: 'dashboard' },
     { id: 'schools', label: 'Play Schools', icon: 'apartment', count: schools.length },
     { id: 'users', label: 'Users & Roles', icon: 'group', count: users.length },
+    { id: 'broadcast', label: 'Broadcast', icon: 'campaign' },
     { id: 'audit', label: 'Activity Log', icon: 'history', count: logs.length },
+    { id: 'profile', label: 'Profile', icon: 'account_circle' },
   ];
 
   return (
     <NotebookShell
       portalName="Super Admin"
       roleBadge="Super Admin"
-      searchPlaceholder="Search schools, branches, or users..."
+      searchPlaceholder="Search schools or users..."
       searchValue={search}
       onSearchChange={setSearch}
       leftTitle="Platform"
-      rightTitle="Quick Actions"
-      sourceCountLabel={`${kpis.organizations} schools · ${kpis.branches} branches`}
-      studioActions={studioActions}
-      rightBanner={
-        <div className="rounded-2xl bg-blue-50 p-3.5 text-xs text-blue-950 dark:bg-blue-950/50 dark:text-blue-100">
-          <div className="font-medium">Global Control</div>
-          <p className="mt-1 opacity-80">
-            Manage all play schools, branches, onboarding, and users from one place.
-          </p>
-        </div>
-      }
+      leftCollapsedItems={[
+        {
+          id: 'onboard',
+          label: 'Onboard School',
+          icon: 'domain_add',
+          onClick: () => {
+            setOnboardStep(1);
+            setModal('onboard');
+          },
+        },
+        ...navItems.map((item) => ({
+          id: item.id,
+          label: item.label,
+          icon: item.icon,
+          active: tab === item.id,
+          onClick: () => {
+            setTab(item.id);
+            if (item.id === 'schools') {
+              setSelectedSchoolId(null);
+              setSelectedSuperRoomId(null);
+            }
+          },
+        })),
+      ]}
       leftRail={
         <div className="space-y-2">
           <button
@@ -294,7 +343,13 @@ export default function SuperAdminPage() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setTab(item.id)}
+              onClick={() => {
+                setTab(item.id);
+                if (item.id === 'schools') {
+                  setSelectedSchoolId(null);
+                  setSelectedSuperRoomId(null);
+                }
+              }}
               className={`flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-left text-sm transition ${
                 tab === item.id
                   ? 'bg-gemini-pill text-gemini-pillText font-medium'
@@ -310,6 +365,7 @@ export default function SuperAdminPage() {
               )}
             </button>
           ))}
+
         </div>
       }
     >
@@ -328,6 +384,42 @@ export default function SuperAdminPage() {
           <button type="button" onClick={() => setToast(null)}>
             <Icon name="close" size={16} />
           </button>
+        </div>
+      )}
+
+      {issuedCredentials && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-emerald-500/40 bg-emerald-500/10 p-4 text-xs">
+          <div className="space-y-1">
+            <div className="font-medium text-emerald-700 dark:text-emerald-300">
+              {issuedCredentials.roleTitle} Credentials Ready · {issuedCredentials.schoolName}
+            </div>
+            <div className="font-mono">
+              Name: {issuedCredentials.fullName} · Email: {issuedCredentials.email} · Password:{' '}
+              <strong>{issuedCredentials.password}</strong>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(
+                  `Play School: ${issuedCredentials.schoolName}\nRole: ${issuedCredentials.roleTitle}\nEmail: ${issuedCredentials.email}\nPassword: ${issuedCredentials.password}\nLogin: ${window.location.origin}/login`,
+                );
+                notify('ok', 'Copied credentials to clipboard.');
+              }}
+              className="inline-flex items-center gap-1 rounded-full bg-gemini-pill px-3.5 py-1.5 font-medium text-gemini-pillText"
+            >
+              <Icon name="content_copy" size={13} />
+              <span>Copy Credentials</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIssuedCredentials(null)}
+              className="rounded-full bg-gemini-surface p-1.5 hover:bg-gemini-hover"
+            >
+              <Icon name="close" size={14} />
+            </button>
+          </div>
         </div>
       )}
 
@@ -356,8 +448,7 @@ export default function SuperAdminPage() {
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {[
               { label: 'Play Schools', value: kpis.organizations, icon: 'apartment' },
-              { label: 'Branches', value: kpis.branches, icon: 'store' },
-              { label: 'Classrooms', value: kpis.rooms, icon: 'meeting_room' },
+              { label: 'Classes', value: kpis.rooms, icon: 'meeting_room' },
               { label: 'Students', value: kpis.students, icon: 'child_care' },
               { label: 'Total Users', value: kpis.users, icon: 'group' },
               { label: 'Invoices', value: kpis.invoices, icon: 'receipt_long' },
@@ -374,10 +465,310 @@ export default function SuperAdminPage() {
         </div>
       )}
 
-      {tab === 'schools' && (
+      {tab === 'schools' && (() => {
+        const activeSchool = selectedSchoolId ? schools.find((s) => s.id === selectedSchoolId) : null;
+        const sData = schoolDataQuery.data;
+
+        if (activeSchool) {
+          return (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSchoolId(null)}
+                    aria-label="Back to Play Schools"
+                    title="Back to Play Schools"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-gemini-border bg-gemini-surface hover:bg-gemini-hover"
+                  >
+                    <Icon name="arrow_back" size={18} />
+                  </button>
+                  <div>
+                    <h1 className="google-sans-flex text-2xl font-normal">{activeSchool.name}</h1>
+                    <p className="text-xs text-gemini-muted">
+                      {activeSchool.branches.reduce((acc, b) => acc + b.room_count, 0)} classes ·{' '}
+                      {activeSchool.branches.reduce((acc, b) => acc + b.student_count, 0)} students
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserForm((f) => ({
+                        ...f,
+                        organization_id: activeSchool.id,
+                        branch_id: activeSchool.branches[0]?.id ?? '',
+                        role: 'BRANCH_ADMIN',
+                      }));
+                      setModal('user');
+                    }}
+                    className="rounded-full bg-gemini-pill px-4 py-2 text-xs font-medium text-gemini-pillText"
+                  >
+                    + Add Owner / Admin
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2 border-b border-gemini-border pb-3">
+                {[
+                  {
+                    id: 'rooms' as const,
+                    label: 'Classes',
+                    count: activeSchool.branches.reduce((acc, b) => acc + b.rooms.length, 0),
+                  },
+                  { id: 'students' as const, label: 'Students', count: sData?.students.length },
+                  { id: 'parents' as const, label: 'Parents', count: sData?.parents.length },
+                  { id: 'staff' as const, label: 'Staff', count: sData?.staff.length },
+                  { id: 'invoices' as const, label: 'Invoices', count: sData?.invoices.length },
+                ].map((sec) => (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    onClick={() => {
+                      setSchoolDetailTab(sec.id);
+                      setSelectedSuperRoomId(null);
+                    }}
+                    className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-medium transition ${
+                      schoolDetailTab === sec.id
+                        ? 'bg-gemini-pill text-gemini-pillText'
+                        : 'bg-gemini-surface text-gemini-text hover:bg-gemini-hover'
+                    }`}
+                  >
+                    <span>{sec.label}</span>
+                    {sec.count !== undefined && (
+                      <span className="font-mono text-[11px] opacity-80">{sec.count}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+
+              {schoolDetailTab === 'rooms' && (() => {
+                const allRooms = activeSchool.branches.flatMap((b) => b.rooms);
+                const activeRoom = selectedSuperRoomId
+                  ? allRooms.find((r) => r.id === selectedSuperRoomId) ?? null
+                  : null;
+
+                if (activeRoom) {
+                  const roomStudents = (sData?.students ?? []).filter(
+                    (st) => st.room === activeRoom.name,
+                  );
+                  return (
+                    <div className="space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedSuperRoomId(null)}
+                            aria-label="Back to Classes"
+                            title="Back to Classes"
+                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-gemini-border bg-gemini-surface hover:bg-gemini-hover"
+                          >
+                            <Icon name="arrow_back" size={18} />
+                          </button>
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <h2 className="text-lg font-medium">{activeRoom.name}</h2>
+                              {activeRoom.class_code && (
+                                <span className="rounded-full bg-gemini-surface px-2.5 py-0.5 font-mono text-xs text-gemini-primary">
+                                  {activeRoom.class_code}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-gemini-muted">
+                              Age {activeRoom.age_band} · Capacity {activeRoom.capacity} · {roomStudents.length} students
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="overflow-hidden rounded-3xl border border-gemini-border bg-gemini-surfaceAlt">
+                        <table className="w-full text-left text-sm">
+                          <thead className="border-b border-gemini-border bg-gemini-surface text-xs text-gemini-muted">
+                            <tr>
+                              <th className="px-4 py-3 font-medium">Name</th>
+                              <th className="px-4 py-3 font-medium">Code</th>
+                              <th className="px-4 py-3 font-medium">Parents</th>
+                              <th className="px-4 py-3 font-medium">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-gemini-border">
+                            {roomStudents.map((st) => (
+                              <tr key={st.id}>
+                                <td className="px-4 py-3 font-medium">{st.name}</td>
+                                <td className="px-4 py-3 font-mono text-xs text-gemini-primary">
+                                  {st.student_code ?? '—'}
+                                </td>
+                                <td className="px-4 py-3 font-mono text-xs">{st.parent_count}</td>
+                                <td className="px-4 py-3 text-xs">{st.status}</td>
+                              </tr>
+                            ))}
+                            {roomStudents.length === 0 && (
+                              <tr>
+                                <td colSpan={4} className="px-4 py-6 text-center text-xs text-gemini-muted">
+                                  No students assigned to {activeRoom.name} yet.
+                                </td>
+                              </tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {allRooms.map((r) => {
+                      const roomCount = (sData?.students ?? []).filter((st) => st.room === r.name).length;
+                      return (
+                        <div
+                          key={r.id}
+                          onClick={() => setSelectedSuperRoomId(r.id)}
+                          className="cursor-pointer rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-4 transition hover:border-gemini-primary"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-medium">{r.name}</span>
+                            {r.class_code && (
+                              <span className="rounded-full bg-gemini-surface px-2.5 py-0.5 font-mono text-xs text-gemini-primary">
+                                {r.class_code}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1 flex items-center justify-between text-xs text-gemini-muted">
+                            <span>
+                              Age {r.age_band} · Capacity {r.capacity} · {roomCount} students
+                            </span>
+                            <Icon name="chevron_right" size={16} />
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {allRooms.length === 0 && (
+                      <div className="rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-6 text-xs text-gemini-muted">
+                        No classes created for {activeSchool.name} yet.
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {schoolDetailTab === 'students' && (
+                <div className="overflow-hidden rounded-3xl border border-gemini-border bg-gemini-surfaceAlt">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-gemini-border bg-gemini-surface text-xs text-gemini-muted">
+                      <tr>
+                        <th className="px-4 py-3 font-medium">Name</th>
+                        <th className="px-4 py-3 font-medium">Code</th>
+                        <th className="px-4 py-3 font-medium">Class</th>
+                        <th className="px-4 py-3 font-medium">Parents</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gemini-border">
+                      {(sData?.students ?? []).map((st) => (
+                        <tr key={st.id}>
+                          <td className="px-4 py-3 font-medium">{st.name}</td>
+                          <td className="px-4 py-3 font-mono text-xs text-gemini-primary">{st.student_code ?? '—'}</td>
+                          <td className="px-4 py-3 text-xs">{st.room}</td>
+                          <td className="px-4 py-3 font-mono text-xs">{st.parent_count}</td>
+                        </tr>
+                      ))}
+                      {(sData?.students ?? []).length === 0 && (
+                        <tr>
+                          <td colSpan={4} className="px-4 py-6 text-center text-xs text-gemini-muted">
+                            No students enrolled in {activeSchool.name} yet.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {schoolDetailTab === 'parents' && (
+                <div className="overflow-hidden rounded-3xl border border-gemini-border bg-gemini-surfaceAlt">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-gemini-border bg-gemini-surface text-xs text-gemini-muted">
+                      <tr>
+                        <th className="px-4 py-3 font-medium">Parent</th>
+                        <th className="px-4 py-3 font-medium">Student</th>
+                        <th className="px-4 py-3 font-medium">Contact</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gemini-border">
+                      {(sData?.parents ?? []).map((p) => (
+                        <tr key={p.id}>
+                          <td className="px-4 py-3">
+                            <div className="font-medium">{p.name}</div>
+                            <div className="text-xs text-gemini-muted">{p.relation}</div>
+                          </td>
+                          <td className="px-4 py-3 text-xs">{p.student}</td>
+                          <td className="px-4 py-3 text-xs text-gemini-muted">
+                            <div>{p.email ?? 'No email'}</div>
+                            {p.phone && <div className="font-mono">{p.phone}</div>}
+                          </td>
+                        </tr>
+                      ))}
+                      {(sData?.parents ?? []).length === 0 && (
+                        <tr>
+                          <td colSpan={3} className="px-4 py-6 text-center text-xs text-gemini-muted">
+                            No parents linked in {activeSchool.name} yet.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {schoolDetailTab === 'staff' && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {(sData?.staff ?? []).map((st) => (
+                    <div key={st.id} className="rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-4">
+                      <div className="font-medium">{st.name}</div>
+                      <div className="text-xs text-gemini-muted">{st.email ?? 'No email'}</div>
+                      <div className="mt-2 text-xs text-gemini-muted">
+                        {st.is_qualified ? 'Qualified' : 'Pending Review'} · {st.credentials_count} credentials
+                      </div>
+                    </div>
+                  ))}
+                  {(sData?.staff ?? []).length === 0 && (
+                    <div className="rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-6 text-xs text-gemini-muted">
+                      No staff members recorded for {activeSchool.name} yet.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {schoolDetailTab === 'invoices' && (
+                <div className="space-y-2">
+                  {(sData?.invoices ?? []).map((inv) => (
+                    <div key={inv.id} className="flex items-center justify-between rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-4 text-sm">
+                      <div>
+                        <div className="font-medium">{inv.student}</div>
+                        <div className="text-xs text-gemini-muted">Due {new Date(inv.due_date).toLocaleDateString()}</div>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-mono">{inv.currency} {(inv.total_minor / 100).toFixed(2)}</span>
+                        <span className="rounded-full bg-gemini-pill px-2.5 py-0.5 text-xs text-gemini-pillText">{inv.status}</span>
+                      </div>
+                    </div>
+                  ))}
+                  {(sData?.invoices ?? []).length === 0 && (
+                    <div className="rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-6 text-xs text-gemini-muted">
+                      No invoices recorded for {activeSchool.name} yet.
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        return (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h1 className="google-sans-flex text-2xl font-normal">Play Schools & Branches</h1>
+            <h1 className="google-sans-flex text-2xl font-normal">Play Schools</h1>
             <button
               type="button"
               onClick={() => {
@@ -391,61 +782,36 @@ export default function SuperAdminPage() {
             </button>
           </div>
 
-          <div className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
             {schools
               .filter((s) => s.name.toLowerCase().includes(search.toLowerCase()))
-              .map((school) => (
-                <div
-                  key={school.id}
-                  className="rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
+              .map((school) => {
+                const roomCount = school.branches.reduce((acc, b) => acc + b.room_count, 0);
+                const studentCount = school.branches.reduce((acc, b) => acc + b.student_count, 0);
+                const memberCount = school.branches.reduce((acc, b) => acc + b.staff_and_member_count, 0);
+                return (
+                  <div
+                    key={school.id}
+                    onClick={() => {
+                      setSelectedSchoolId(school.id);
+                      setSchoolDetailTab('rooms');
+                    }}
+                    className="flex cursor-pointer items-center justify-between gap-3 rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-5 transition hover:border-gemini-primary"
+                  >
                     <div>
                       <div className="text-lg font-medium">{school.name}</div>
-                      <div className="text-xs text-gemini-muted">
-                        {school.region_pack} · {school.timezone} · {school.currency}
+                      <div className="mt-1 text-xs text-gemini-muted">
+                        {roomCount} classes · {studentCount} students · {memberCount} members
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setBranchTargetOrgId(school.id);
-                        setModal('branch');
-                      }}
-                      className="rounded-full bg-gemini-surface px-4 py-2 text-xs font-medium hover:bg-gemini-hover"
-                    >
-                      + Add Branch
-                    </button>
+                    <Icon name="chevron_right" size={20} className="shrink-0 text-gemini-muted" />
                   </div>
-
-                  <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                    {school.branches.map((branch) => (
-                      <div key={branch.id} className="rounded-2xl bg-gemini-elevated p-4">
-                        <div className="font-medium">{branch.name}</div>
-                        <div className="mt-1 text-xs text-gemini-muted">
-                          {branch.room_count} rooms · {branch.student_count} students ·{' '}
-                          {branch.staff_and_member_count} members
-                        </div>
-                        {branch.rooms.length > 0 && (
-                          <div className="mt-2.5 flex flex-wrap gap-1.5">
-                            {branch.rooms.map((r) => (
-                              <span
-                                key={r.id}
-                                className="rounded-full bg-gemini-surface px-2.5 py-0.5 text-[11px]"
-                              >
-                                {r.name} ({r.age_band})
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {tab === 'users' && (
         <div className="space-y-4">
@@ -495,6 +861,10 @@ export default function SuperAdminPage() {
         </div>
       )}
 
+      {tab === 'broadcast' && (
+        <BroadcastComposer roleScope="SUPER_ADMIN" onSent={(msg) => notify('ok', msg)} />
+      )}
+
       {tab === 'audit' && (
         <div className="space-y-4">
           <h1 className="google-sans-flex text-2xl font-normal">Platform Activity Log</h1>
@@ -517,6 +887,47 @@ export default function SuperAdminPage() {
         </div>
       )}
 
+      {tab === 'profile' && (() => {
+        const session = getSession();
+        return (
+          <div className="space-y-5">
+            <h1 className="google-sans-flex text-2xl font-normal">Super Admin Profile</h1>
+            <div className="rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-6">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-4">
+                  <div className="flex h-14 w-14 items-center justify-center rounded-full bg-gemini-pill text-lg font-semibold text-gemini-pillText">
+                    {(session.fullName || 'SA')
+                      .split(/\s+/)
+                      .slice(0, 2)
+                      .map((w) => w[0]?.toUpperCase() ?? '')
+                      .join('')}
+                  </div>
+                  <div>
+                    <div className="text-lg font-medium">{session.fullName || 'Platform Super Admin'}</div>
+                    <div className="text-xs text-gemini-muted">
+                      Role: HQ Super Admin · SaaS Platform Operator
+                    </div>
+                  </div>
+                </div>
+                <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
+                  Active Platform Session
+                </span>
+              </div>
+              <div className="mt-5 grid gap-3 sm:grid-cols-2">
+                <div className="rounded-2xl bg-gemini-elevated p-4">
+                  <div className="text-xs text-gemini-muted">Onboarded Schools</div>
+                  <div className="mt-1 font-mono text-2xl font-medium">{kpis.organizations}</div>
+                </div>
+                <div className="rounded-2xl bg-gemini-elevated p-4">
+                  <div className="text-xs text-gemini-muted">Platform Users</div>
+                  <div className="mt-1 font-mono text-2xl font-medium">{kpis.users}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Dynamic 4-Step Play School Onboarding Wizard */}
       {modal === 'onboard' && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
@@ -527,7 +938,7 @@ export default function SuperAdminPage() {
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-lg font-medium">Onboard Play School</h3>
-                <p className="text-xs text-gemini-muted">Step {onboardStep} of 4</p>
+                <p className="text-xs text-gemini-muted">Step {onboardStep} of 2</p>
               </div>
               <button
                 type="button"
@@ -539,8 +950,8 @@ export default function SuperAdminPage() {
             </div>
 
             {/* Step Indicator */}
-            <div className="mt-4 grid grid-cols-4 gap-1.5">
-              {[1, 2, 3, 4].map((step) => (
+            <div className="mt-4 grid grid-cols-2 gap-1.5">
+              {[1, 2].map((step) => (
                 <div
                   key={step}
                   className={`h-1.5 rounded-full ${
@@ -552,7 +963,7 @@ export default function SuperAdminPage() {
 
             {onboardStep === 1 && (
               <div className="mt-5 space-y-3">
-                <div className="text-sm font-medium">1. School Details</div>
+                <div className="text-sm font-medium">1. Play School Details</div>
                 <input
                   required
                   placeholder="Play School Name (e.g. Little Stars)"
@@ -560,165 +971,31 @@ export default function SuperAdminPage() {
                   onChange={(e) => setOnboardForm({ ...onboardForm, school_name: e.target.value })}
                   className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
                 />
-                <div className="grid grid-cols-3 gap-2">
-                  <select
-                    value={onboardForm.region_pack}
-                    onChange={(e) =>
-                      setOnboardForm({
-                        ...onboardForm,
-                        region_pack: e.target.value as 'IN' | 'US' | 'UK' | 'AE',
-                      })
-                    }
-                    className="rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3 py-2.5 text-sm focus:outline-none"
-                  >
-                    <option value="IN">India (IN)</option>
-                    <option value="US">USA (US)</option>
-                    <option value="UK">UK</option>
-                    <option value="AE">UAE (AE)</option>
-                  </select>
-                  <input
-                    required
-                    placeholder="Timezone"
-                    value={onboardForm.timezone}
-                    onChange={(e) => setOnboardForm({ ...onboardForm, timezone: e.target.value })}
-                    className="rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3 py-2.5 text-sm focus:outline-none"
-                  />
-                  <input
-                    required
-                    placeholder="Currency"
-                    maxLength={3}
-                    value={onboardForm.currency}
-                    onChange={(e) =>
-                      setOnboardForm({ ...onboardForm, currency: e.target.value.toUpperCase() })
-                    }
-                    className="rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3 py-2.5 font-mono text-sm focus:outline-none"
-                  />
-                </div>
               </div>
             )}
 
             {onboardStep === 2 && (
               <div className="mt-5 space-y-3">
-                <div className="text-sm font-medium">2. First Branch & Quiet Hours</div>
-                <input
-                  required
-                  placeholder="Branch Name (e.g. Main Campus)"
-                  value={onboardForm.branch_name}
-                  onChange={(e) => setOnboardForm({ ...onboardForm, branch_name: e.target.value })}
-                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
-                />
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-xs text-gemini-muted">Quiet Hours Start</label>
-                    <input
-                      type="time"
-                      value={onboardForm.quiet_hours_start}
-                      onChange={(e) =>
-                        setOnboardForm({ ...onboardForm, quiet_hours_start: e.target.value })
-                      }
-                      className="mt-1 w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3 py-2 text-sm focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs text-gemini-muted">Quiet Hours End</label>
-                    <input
-                      type="time"
-                      value={onboardForm.quiet_hours_end}
-                      onChange={(e) =>
-                        setOnboardForm({ ...onboardForm, quiet_hours_end: e.target.value })
-                      }
-                      className="mt-1 w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3 py-2 text-sm focus:outline-none"
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {onboardStep === 3 && (
-              <div className="mt-5 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="text-sm font-medium">3. Classrooms & Ratios</div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setOnboardForm({
-                        ...onboardForm,
-                        rooms: [
-                          ...onboardForm.rooms,
-                          { name: '', age_band: '2-3y', capacity: 12, max_ratio: 6 },
-                        ],
-                      })
-                    }
-                    className="rounded-full bg-gemini-surface px-3 py-1 text-xs font-medium hover:bg-gemini-hover"
-                  >
-                    + Add Room
-                  </button>
-                </div>
-                <div className="space-y-2.5">
-                  {onboardForm.rooms.map((room, idx) => (
-                    <div
-                      key={idx}
-                      className="grid grid-cols-12 items-center gap-2 rounded-2xl bg-gemini-surfaceAlt p-2.5"
+                <div className="text-sm font-medium">2. Director / Founder / Principal Account</div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['Director', 'Founder', 'Principal'] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setAdminTitle(t)}
+                      className={`rounded-2xl py-2 text-xs font-medium transition ${
+                        adminTitle === t
+                          ? 'bg-gemini-pill text-gemini-pillText'
+                          : 'border border-gemini-border bg-gemini-surfaceAlt text-gemini-muted'
+                      }`}
                     >
-                      <input
-                        required
-                        placeholder="Room Name"
-                        value={room.name}
-                        onChange={(e) => {
-                          const next = [...onboardForm.rooms];
-                          next[idx].name = e.target.value;
-                          setOnboardForm({ ...onboardForm, rooms: next });
-                        }}
-                        className="col-span-5 rounded-xl border border-gemini-border bg-gemini-bg px-2.5 py-1.5 text-xs focus:outline-none"
-                      />
-                      <input
-                        required
-                        placeholder="Age"
-                        value={room.age_band}
-                        onChange={(e) => {
-                          const next = [...onboardForm.rooms];
-                          next[idx].age_band = e.target.value;
-                          setOnboardForm({ ...onboardForm, rooms: next });
-                        }}
-                        className="col-span-3 rounded-xl border border-gemini-border bg-gemini-bg px-2.5 py-1.5 text-xs focus:outline-none"
-                      />
-                      <input
-                        required
-                        type="number"
-                        min={1}
-                        title="Max Ratio"
-                        value={room.max_ratio}
-                        onChange={(e) => {
-                          const next = [...onboardForm.rooms];
-                          next[idx].max_ratio = Number(e.target.value) || 1;
-                          setOnboardForm({ ...onboardForm, rooms: next });
-                        }}
-                        className="col-span-3 rounded-xl border border-gemini-border bg-gemini-bg px-2.5 py-1.5 font-mono text-xs focus:outline-none"
-                      />
-                      {onboardForm.rooms.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const next = onboardForm.rooms.filter((_, i) => i !== idx);
-                            setOnboardForm({ ...onboardForm, rooms: next });
-                          }}
-                          className="col-span-1 flex justify-center text-allergy"
-                        >
-                          <Icon name="delete" size={16} />
-                        </button>
-                      )}
-                    </div>
+                      {t}
+                    </button>
                   ))}
                 </div>
-              </div>
-            )}
-
-            {onboardStep === 4 && (
-              <div className="mt-5 space-y-3">
-                <div className="text-sm font-medium">4. School Admin Account</div>
                 <input
                   required
-                  placeholder="Director Full Name"
+                  placeholder={`${adminTitle} Full Name`}
                   value={onboardForm.admin_name}
                   onChange={(e) => setOnboardForm({ ...onboardForm, admin_name: e.target.value })}
                   className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
@@ -726,22 +1003,36 @@ export default function SuperAdminPage() {
                 <input
                   required
                   type="email"
-                  placeholder="Director Email"
+                  placeholder={`${adminTitle} Email`}
                   value={onboardForm.admin_email}
                   onChange={(e) => setOnboardForm({ ...onboardForm, admin_email: e.target.value })}
                   className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
                 />
-                <input
-                  required
-                  type="password"
-                  minLength={6}
-                  placeholder="Initial Password (min 6 chars)"
-                  value={onboardForm.admin_password}
-                  onChange={(e) =>
-                    setOnboardForm({ ...onboardForm, admin_password: e.target.value })
-                  }
-                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
-                />
+                <div className="flex gap-2">
+                  <input
+                    required
+                    type="text"
+                    minLength={6}
+                    placeholder="Auto-generated password"
+                    value={onboardForm.admin_password}
+                    onChange={(e) =>
+                      setOnboardForm({ ...onboardForm, admin_password: e.target.value })
+                    }
+                    className="min-w-0 flex-1 rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 font-mono text-sm focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOnboardForm({
+                        ...onboardForm,
+                        admin_password: generateAdminPassword(),
+                      })
+                    }
+                    className="shrink-0 rounded-2xl bg-gemini-surface px-3.5 py-2.5 text-xs font-medium hover:bg-gemini-hover"
+                  >
+                    Generate
+                  </button>
+                </div>
               </div>
             )}
 
@@ -749,7 +1040,7 @@ export default function SuperAdminPage() {
               {onboardStep > 1 ? (
                 <button
                   type="button"
-                  onClick={() => setOnboardStep((s) => (s - 1) as 1 | 2 | 3 | 4)}
+                  onClick={() => setOnboardStep(1)}
                   className="min-h-[44px] flex-1 rounded-full bg-gemini-surface text-sm font-medium"
                 >
                   Back
@@ -764,10 +1055,15 @@ export default function SuperAdminPage() {
                 </button>
               )}
 
-              {onboardStep < 4 ? (
+              {onboardStep < 2 ? (
                 <button
                   type="button"
-                  onClick={() => setOnboardStep((s) => (s + 1) as 1 | 2 | 3 | 4)}
+                  onClick={() => {
+                    if (!onboardForm.admin_password) {
+                      setOnboardForm((f) => ({ ...f, admin_password: generateAdminPassword() }));
+                    }
+                    setOnboardStep(2);
+                  }}
                   className="min-h-[44px] flex-1 rounded-full bg-gemini-pill text-sm font-medium text-gemini-pillText"
                 >
                   Next

@@ -29,3 +29,13 @@ export const QuietHoursSchema = z.object({
   start: z.string().regex(/^\d{2}:\d{2}$/),
   end: z.string().regex(/^\d{2}:\d{2}$/),
 });
+
+export const BroadcastSchema = z.object({
+  mode: z.enum(['GROUP', 'DIRECT']).default('GROUP'),
+  title: z.string().min(1).max(120),
+  body: z.string().min(1).max(500),
+  audiences: z.array(z.enum(['BRANCH_ADMIN', 'TEACHER', 'STAFF', 'PARENT', 'STUDENT'])).default([]),
+  recipient_email: z.string().email().optional(),
+  channels: z.array(z.enum(['IN_APP', 'WEB_PUSH', 'FCM_PUSH'])).default(['IN_APP']),
+  scheduled_at: z.string().optional(),
+});

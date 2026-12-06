@@ -15,7 +15,7 @@ export const OnboardSchoolSchema = z.object({
   branch_name: z.string().min(2),
   quiet_hours_start: z.string().default('21:00'),
   quiet_hours_end: z.string().default('07:00'),
-  rooms: z.array(OnboardRoomSchema).min(1),
+  rooms: z.array(OnboardRoomSchema).default([]),
   admin_name: z.string().min(2),
   admin_email: z.string().email(),
   admin_password: z.string().min(6),

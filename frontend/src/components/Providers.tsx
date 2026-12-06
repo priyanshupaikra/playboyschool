@@ -3,13 +3,19 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import React, { createContext, useContext, useEffect, useState } from 'react';
 
+export type ThemeMode = 'light' | 'dark' | 'system';
+
 interface ThemeContextValue {
+  theme: ThemeMode;
   dark: boolean;
+  setTheme: (mode: ThemeMode) => void;
   toggleDark: () => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
+  theme: 'light',
   dark: false,
+  setTheme: () => undefined,
   toggleDark: () => undefined,
 });
 
@@ -30,27 +36,46 @@ export function Providers({ children }: { children: React.ReactNode }) {
       }),
   );
 
+  const [theme, setThemeState] = useState<ThemeMode>('light');
   const [dark, setDark] = useState(false);
 
+  const applyTheme = (mode: ThemeMode) => {
+    const prefersDark =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const isDark = mode === 'dark' || (mode === 'system' && prefersDark);
+    setDark(isDark);
+    document.documentElement.classList.toggle('dark', isDark);
+  };
+
   useEffect(() => {
-    const saved = window.localStorage.getItem('xorbay_theme');
-    if (saved === 'dark') {
-      setDark(true);
-      document.documentElement.classList.add('dark');
-    }
+    const saved = window.localStorage.getItem('xorbay_theme') as ThemeMode | null;
+    const initial: ThemeMode =
+      saved === 'dark' || saved === 'light' || saved === 'system' ? saved : 'light';
+    setThemeState(initial);
+    applyTheme(initial);
+
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => {
+      const current = (window.localStorage.getItem('xorbay_theme') as ThemeMode | null) ?? 'light';
+      if (current === 'system') applyTheme('system');
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
   }, []);
 
+  const setTheme = (mode: ThemeMode) => {
+    setThemeState(mode);
+    window.localStorage.setItem('xorbay_theme', mode);
+    applyTheme(mode);
+  };
+
   const toggleDark = () => {
-    setDark((prev) => {
-      const next = !prev;
-      document.documentElement.classList.toggle('dark', next);
-      window.localStorage.setItem('xorbay_theme', next ? 'dark' : 'light');
-      return next;
-    });
+    setTheme(dark ? 'light' : 'dark');
   };
 
   return (
-    <ThemeContext.Provider value={{ dark, toggleDark }}>
+    <ThemeContext.Provider value={{ theme, dark, setTheme, toggleDark }}>
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     </ThemeContext.Provider>
   );

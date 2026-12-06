@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Query } from '@nestjs/common';
 import { Role } from '@prisma/client';
 import { Tenant } from '../../common/decorators/tenant.decorator';
 import { Roles } from '../../common/guards/rbac.guard';
@@ -68,5 +68,10 @@ export class SuperAdminController {
   @Get('audit')
   listAudit() {
     return this.superAdminService.listAuditLogs();
+  }
+
+  @Get('school-data')
+  schoolData(@Tenant() ctx: TenantContext, @Query('orgId') orgId?: string) {
+    return this.superAdminService.getSchoolData(ctx, orgId);
   }
 }

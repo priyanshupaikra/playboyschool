@@ -614,6 +614,60 @@ export class AttendanceService {
     });
   }
 
+  async joinClassByCode(ctx: TenantContext, classCode: string) {
+    const normalized = classCode.trim().toUpperCase();
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const room = await tx.room.findFirst({
+        where: {
+          organizationId: ctx.orgId,
+          classCode: normalized,
+        },
+      });
+      if (!room) {
+        throw new ApiException(
+          HttpStatus.NOT_FOUND,
+          'NOT_FOUND',
+          'No class found with that code.',
+        );
+      }
+
+      const membership = await tx.membership.findFirst({
+        where: {
+          userId: ctx.userId,
+          organizationId: ctx.orgId,
+          branchId: room.branchId,
+        },
+      });
+      if (membership && !membership.assignedRoomIds.includes(room.id)) {
+        await tx.membership.update({
+          where: { id: membership.id },
+          data: {
+            assignedRoomIds: [...membership.assignedRoomIds, room.id],
+          },
+        });
+      }
+
+      await this.audit.logTx(tx, ctx, {
+        entityType: 'room',
+        entityId: room.id,
+        action: 'TEACHER_JOINED_CLASS',
+        afterState: { class_code: normalized, room_name: room.name },
+      });
+
+      const roster = await this.getRoomRoster(ctx, room.id);
+      return {
+        room: {
+          id: room.id,
+          name: room.name,
+          class_code: room.classCode,
+          age_band: room.ageBand,
+          max_ratio: room.maxRatio,
+        },
+        roster: roster.roster,
+      };
+    });
+  }
+
   async getRoomRoster(ctx: TenantContext, roomId: string) {
     return this.prisma.withTenantContext(ctx, async (tx) => {
       const assignments = await tx.roomAssignment.findMany({

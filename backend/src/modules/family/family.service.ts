@@ -992,4 +992,99 @@ export class FamilyService {
     });
     return { form_id: formId, status: 'SUBMITTED', signed_by: input.signed_by };
   }
+
+  async listLinks(ctx: TenantContext) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const links = await tx.guardianship.findMany({
+        where: { organizationId: ctx.orgId, guardianId: ctx.userId },
+        include: {
+          student: { select: { id: true, firstName: true, lastName: true, studentCode: true } },
+        },
+      });
+      return {
+        links: links.map((l) => ({
+          id: l.id,
+          relation: l.relation,
+          approved_by_admin: l.approvedByAdmin,
+          student_id: l.student.id,
+          student_name: `${l.student.firstName} ${l.student.lastName}`,
+          student_code: l.student.studentCode,
+        })),
+      };
+    });
+  }
+
+  async requestStudentLink(
+    ctx: TenantContext,
+    input: { student_code: string; relation: 'FATHER' | 'MOTHER' | 'GUARDIAN' },
+  ) {
+    const code = input.student_code.trim().toUpperCase();
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const student = await tx.student.findFirst({
+        where: {
+          organizationId: ctx.orgId,
+          OR: [
+            { studentCode: code },
+            ...(code.length === 36 ? [{ id: input.student_code.trim() }] : []),
+          ],
+        },
+      });
+
+      if (!student) {
+        throw new ApiException(
+          HttpStatus.NOT_FOUND,
+          'NOT_FOUND',
+          'No student found with that Student ID.',
+        );
+      }
+
+      const existing = await tx.guardianship.findUnique({
+        where: {
+          guardianId_studentId: {
+            guardianId: ctx.userId,
+            studentId: student.id,
+          },
+        },
+      });
+
+      if (existing?.approvedByAdmin) {
+        return {
+          status: 'ALREADY_APPROVED',
+          student_name: `${student.firstName} ${student.lastName}`,
+          relation: existing.relation,
+        };
+      }
+
+      const link = existing
+        ? await tx.guardianship.update({
+            where: { id: existing.id },
+            data: { relation: input.relation, approvedByAdmin: false },
+          })
+        : await tx.guardianship.create({
+            data: {
+              organizationId: ctx.orgId,
+              branchId: student.branchId,
+              guardianId: ctx.userId,
+              studentId: student.id,
+              relation: input.relation,
+              approvedByAdmin: false,
+            },
+          });
+
+      await this.audit.logTx(tx, ctx, {
+        entityType: 'guardianship',
+        entityId: link.id,
+        action: 'GUARDIAN_LINK_REQUESTED',
+        afterState: { student_id: student.id, student_code: student.studentCode, relation: input.relation },
+      });
+
+      return {
+        id: link.id,
+        status: 'PENDING_ADMIN_APPROVAL',
+        student_name: `${student.firstName} ${student.lastName}`,
+        student_code: student.studentCode,
+        relation: input.relation,
+      };
+    });
+  }
 }

@@ -10,7 +10,8 @@ DECLARE
     'attendance_events', 'activities', 'media_assets', 'feed_items',
     'incidents', 'staff_profiles', 'credentials', 'time_entries',
     'tuition_plans', 'invoices', 'payment_methods', 'payments',
-    'ledger_entries', 'inquiries', 'threads', 'messages', 'audit_log'
+    'ledger_entries', 'inquiries', 'threads', 'messages', 'audit_log',
+    'calendar_events'
   ];
 BEGIN
   FOREACH tbl IN ARRAY tenant_tables LOOP

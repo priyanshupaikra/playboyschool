@@ -42,30 +42,30 @@ async function main() {
   const passwordHash = hashSecret('Xorbay@123');
 
   const superAdminUser = await prisma.user.upsert({
-    where: { email: 'superadmin@xorbay.local' },
+    where: { email: 'superadmin@xorbay.com' },
     update: { passwordHash },
     create: {
-      email: 'superadmin@xorbay.local',
+      email: 'superadmin@xorbay.com',
       fullName: 'Platform Super Admin',
       passwordHash,
     },
   });
 
   const adminUser = await prisma.user.upsert({
-    where: { email: 'admin@xorbay.local' },
+    where: { email: 'admin@xorbay.com' },
     update: { passwordHash },
     create: {
-      email: 'admin@xorbay.local',
+      email: 'admin@xorbay.com',
       fullName: 'Center Director',
       passwordHash,
     },
   });
 
   const teacherUser = await prisma.user.upsert({
-    where: { email: 'teacher@xorbay.local' },
+    where: { email: 'teacher@xorbay.com' },
     update: { passwordHash, pinHash: hashSecret('1234') },
     create: {
-      email: 'teacher@xorbay.local',
+      email: 'teacher@xorbay.com',
       fullName: 'Anjali Verma',
       passwordHash,
       pinHash: hashSecret('1234'),
@@ -73,10 +73,10 @@ async function main() {
   });
 
   const staffUser = await prisma.user.upsert({
-    where: { email: 'staff@xorbay.local' },
+    where: { email: 'staff@xorbay.com' },
     update: { passwordHash, pinHash: hashSecret('5678') },
     create: {
-      email: 'staff@xorbay.local',
+      email: 'staff@xorbay.com',
       fullName: 'Meera Joshi',
       passwordHash,
       pinHash: hashSecret('5678'),
@@ -84,20 +84,20 @@ async function main() {
   });
 
   const parentOne = await prisma.user.upsert({
-    where: { email: 'parent1@xorbay.local' },
+    where: { email: 'bhoopender@gmail.com' },
     update: { passwordHash },
     create: {
-      email: 'parent1@xorbay.local',
+      email: 'bhoopender@gmail.com',
       fullName: 'Bhoopender Yadav',
       passwordHash,
     },
   });
 
   const parentTwo = await prisma.user.upsert({
-    where: { email: 'parent2@xorbay.local' },
+    where: { email: 'sonal@gmail.com' },
     update: { passwordHash },
     create: {
-      email: 'parent2@xorbay.local',
+      email: 'sonal@gmail.com',
       fullName: 'Sonal Yadav',
       passwordHash,
     },

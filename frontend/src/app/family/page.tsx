@@ -1,13 +1,13 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AllergyBadge } from '../../components/AllergyBadge';
 import { Icon } from '../../components/Icon';
 import { NotebookShell, StudioAction } from '../../components/NotebookShell';
-import { apiFetch } from '../../lib/api';
+import { apiFetch, getSession } from '../../lib/api';
 
 type FamilyTab = 'feed' | 'billing' | 'chat' | 'safety' | 'learning';
-type FamilyModal = null | 'absence' | 'pickup' | 'pay' | 'allergy';
+type FamilyModal = null | 'absence' | 'pickup' | 'pay' | 'allergy' | 'link';
 
 const DEMO_FEED = [
   {
@@ -60,6 +60,23 @@ export default function FamilyPortalPage() {
   const [pickupForm, setPickupForm] = useState({ full_name: '', relation: '', is_one_time: false });
   const [newAllergen, setNewAllergen] = useState('');
   const [payProvider, setPayProvider] = useState<'razorpay' | 'stripe'>('razorpay');
+  const [relationLabel, setRelationLabel] = useState<'Father' | 'Mother' | 'Guardian'>('Parent' as never);
+  const [linkCode, setLinkCode] = useState('');
+  const [linkRelation, setLinkRelation] = useState<'FATHER' | 'MOTHER' | 'GUARDIAN'>('FATHER');
+
+  useEffect(() => {
+    const rel = getSession().parentRelation;
+    if (rel === 'FATHER') {
+      setRelationLabel('Father');
+      setLinkRelation('FATHER');
+    } else if (rel === 'MOTHER') {
+      setRelationLabel('Mother');
+      setLinkRelation('MOTHER');
+    } else {
+      setRelationLabel('Guardian');
+      setLinkRelation('GUARDIAN');
+    }
+  }, []);
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -117,6 +134,26 @@ export default function FamilyPortalPage() {
     notify('Payment complete. Thank you!');
   };
 
+  const handleLinkStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await apiFetch<{ status: string; student_name: string }>('/family/link-student', {
+        method: 'POST',
+        roleOverride: 'PARENT',
+        body: JSON.stringify({ student_code: linkCode.trim(), relation: linkRelation }),
+      });
+      setModal(null);
+      setLinkCode('');
+      notify(
+        res.status === 'ALREADY_APPROVED'
+          ? `${res.student_name} is already linked.`
+          : `Request sent to school admin to confirm ${res.student_name}.`,
+      );
+    } catch {
+      notify('No student found with that Student ID.');
+    }
+  };
+
   const studioActions: StudioAction[] = [
     {
       id: 'qr',
@@ -129,6 +166,7 @@ export default function FamilyPortalPage() {
       },
     },
     { id: 'absence', label: 'Report Absence', icon: 'event_busy', onClick: () => setModal('absence') },
+    { id: 'link', label: 'Verify Student ID', icon: 'verified_user', onClick: () => setModal('link') },
     { id: 'pickup', label: 'Add Pickup', icon: 'person_add', onClick: () => setModal('pickup') },
     { id: 'pay', label: 'Pay Fees', icon: 'payments', onClick: () => setModal('pay') },
     { id: 'allergy', label: 'Allergies', icon: 'medical_information', iconColor: 'text-allergy', onClick: () => setModal('allergy') },
@@ -151,6 +189,16 @@ export default function FamilyPortalPage() {
       searchValue={search}
       onSearchChange={setSearch}
       leftTitle="My Children"
+      leftCollapsedItems={[
+        { id: 'link', label: 'Link Child by ID', icon: 'person_add', onClick: () => setModal('link') },
+        ...navItems.map((item) => ({
+          id: item.id,
+          label: item.label,
+          icon: item.icon,
+          active: tab === item.id,
+          onClick: () => setTab(item.id),
+        })),
+      ]}
       rightTitle="Quick Actions"
       sourceCountLabel="Samarth Yadav"
       promptPlaceholder="Send a message to teachers..."
@@ -174,10 +222,17 @@ export default function FamilyPortalPage() {
                 In Room
               </span>
             </div>
-            <div className="mt-1 text-xs text-gemini-muted">Demo Room (2-3y)</div>
+            <div className="mt-1 text-xs text-gemini-muted">Demo Room · {relationLabel}</div>
             <div className="mt-2">
               <AllergyBadge allergens={allergens} />
             </div>
+            <button
+              type="button"
+              onClick={() => setModal('link')}
+              className="mt-3 w-full rounded-full bg-gemini-surface py-2 text-xs font-medium hover:bg-gemini-hover"
+            >
+              + Link Child by ID
+            </button>
           </div>
 
           <div className="space-y-1">
@@ -364,7 +419,7 @@ export default function FamilyPortalPage() {
                     <span className="text-xs text-gemini-muted">({pk.relation})</span>
                   </div>
                   {pk.isOneTime && (
-                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] text-amber-800">
+                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] text-amber-800 dark:bg-amber-950 dark:text-amber-300">
                       Today Only
                     </span>
                   )}
@@ -499,6 +554,54 @@ export default function FamilyPortalPage() {
               </button>
               <button type="submit" className="min-h-[48px] flex-1 rounded-full bg-allergy text-sm font-medium text-white">
                 Save
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Verify Student ID */}
+      {modal === 'link' && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <form onSubmit={handleLinkStudent} className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-4xl bg-gemini-elevated p-6 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-medium">Verify Student ID</h3>
+              <button type="button" onClick={() => setModal(null)} className="flex h-9 w-9 items-center justify-center rounded-full bg-gemini-surface">
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-gemini-muted">
+              Enter your child&apos;s Student ID. A confirmation request will be sent to the school admin.
+            </p>
+            <div className="mt-4 space-y-3">
+              <input
+                required
+                placeholder="Student ID (e.g. STU1001)"
+                value={linkCode}
+                onChange={(e) => setLinkCode(e.target.value.toUpperCase())}
+                className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 font-mono text-sm focus:outline-none"
+              />
+              <div className="grid grid-cols-3 gap-1.5 rounded-full bg-gemini-surface p-1">
+                {(['FATHER', 'MOTHER', 'GUARDIAN'] as const).map((rel) => (
+                  <button
+                    key={rel}
+                    type="button"
+                    onClick={() => setLinkRelation(rel)}
+                    className={`min-h-[36px] rounded-full text-xs font-medium transition ${
+                      linkRelation === rel ? 'bg-gemini-pill text-gemini-pillText' : 'text-gemini-muted'
+                    }`}
+                  >
+                    {rel === 'FATHER' ? 'Father' : rel === 'MOTHER' ? 'Mother' : 'Guardian'}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="mt-5 flex gap-2">
+              <button type="button" onClick={() => setModal(null)} className="min-h-[48px] flex-1 rounded-full bg-gemini-surface text-sm font-medium">
+                Cancel
+              </button>
+              <button type="submit" className="min-h-[48px] flex-1 rounded-full bg-gemini-pill text-sm font-medium text-gemini-pillText">
+                Send Request
               </button>
             </div>
           </form>

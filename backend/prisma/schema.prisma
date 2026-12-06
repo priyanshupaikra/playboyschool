@@ -176,11 +176,14 @@ model Room {
   organizationId   String  @map("organization_id") @db.Uuid
   branchId         String  @map("branch_id") @db.Uuid
   name             String
+  classCode        String? @unique @map("class_code")
   ageBand          String  @map("age_band")
   capacity         Int
   maxRatio         Int     @map("max_ratio")
   minQualification String? @map("min_qualification")
   colorBadge       String? @map("color_badge")
+  baseFeeMinor     BigInt  @default(0) @map("base_fee_minor")
+  feeItems         Json    @default("[]") @map("fee_items")
   isDemo           Boolean @default(false) @map("is_demo")
 
   branch      Branch           @relation(fields: [branchId], references: [id])
@@ -208,11 +211,15 @@ model Student {
   id             String        @id @default(uuid()) @db.Uuid
   organizationId String        @map("organization_id") @db.Uuid
   branchId       String        @map("branch_id") @db.Uuid
+  studentCode    String?       @unique @map("student_code")
   firstName      String        @map("first_name")
   lastName       String        @map("last_name")
   dob            DateTime      @db.Date
   status         StudentStatus @default(ACTIVE)
   photoConsent   Boolean       @default(true) @map("photo_consent")
+  interests      String[]      @default([])
+  hobbies        String[]      @default([])
+  adminNotes     String?       @map("admin_notes")
   createdAt      DateTime      @default(now()) @map("created_at")
 
   branch           Branch            @relation(fields: [branchId], references: [id])
@@ -235,6 +242,7 @@ model Guardianship {
   branchId        String    @map("branch_id") @db.Uuid
   guardianId      String    @map("guardian_id") @db.Uuid
   studentId       String    @map("student_id") @db.Uuid
+  relation        String    @default("GUARDIAN")
   canView         Boolean   @default(true) @map("can_view")
   canPay          Boolean   @default(true) @map("can_pay")
   canPickup       Boolean   @default(true) @map("can_pickup")
@@ -702,4 +710,19 @@ model SyncReceipt {
 
   @@unique([organizationId, clientEventId])
   @@map("sync_receipts")
+}
+
+model CalendarEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  branchId       String   @map("branch_id") @db.Uuid
+  eventDate      DateTime @map("event_date") @db.Date
+  title          String
+  category       String   @default("School Event")
+  description    String?
+  createdBy      String   @map("created_by") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  @@index([organizationId, branchId, eventDate])
+  @@map("calendar_events")
 }

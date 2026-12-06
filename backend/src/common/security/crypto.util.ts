@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, randomInt, scryptSync, timingSafeEqual } from 'node:crypto';
 
 export interface JwtClaims {
   sub: string;
@@ -105,4 +105,12 @@ export function createSignedMediaUrl(s3Key: string, ttlSeconds = 900): string {
     .update(`${s3Key}:${expires}`)
     .digest('hex');
   return `${cdnBase}/${s3Key}?expires=${expires}&sig=${sig}`;
+}
+
+export function generateClassCode(): string {
+  return `XORB${randomInt(1000, 9999)}`;
+}
+
+export function generateStudentCode(): string {
+  return `STU${randomInt(10000, 99999)}`;
 }

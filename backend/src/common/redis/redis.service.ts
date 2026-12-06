@@ -1,8 +1,8 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import Redis from 'ioredis';
 
 @Injectable()
-export class RedisService implements OnModuleDestroy {
+export class RedisService implements OnModuleInit, OnModuleDestroy {
   private client: Redis | null = null;
   private readonly memoryFallback = new Map<string, { value: string; expiresAt: number }>();
 
@@ -17,6 +17,12 @@ export class RedisService implements OnModuleDestroy {
       this.client.on('error', () => {
         // Fallback to in-memory store if Redis is temporarily unavailable
       });
+    }
+  }
+
+  async onModuleInit() {
+    if (this.client) {
+      await this.client.connect().catch(() => undefined);
     }
   }
 

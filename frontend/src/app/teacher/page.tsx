@@ -59,6 +59,12 @@ export default function TeacherPortalPage() {
   const [checkoutStudent, setCheckoutStudent] = useState<RosterStudent | null>(null);
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [staffPin, setStaffPin] = useState('');
+  const [joinCode, setJoinCode] = useState('');
+  const [rooms, setRooms] = useState<string[]>([
+    'Demo Room (2-3y)',
+    'Toddler Sunbeams (1-2y)',
+    'Pre-K Explorers (3-4y)',
+  ]);
 
   const [incidentModalOpen, setIncidentModalOpen] = useState(false);
   const [incidentForm, setIncidentForm] = useState({
@@ -136,6 +142,45 @@ export default function TeacherPortalPage() {
     showBanner('ok', 'Incident saved and shared with school admin.');
   };
 
+  const handleJoinClass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!joinCode.trim()) return;
+    try {
+      const res = await apiFetch<{
+        room: { name: string; age_band: string; class_code?: string };
+        roster: Array<{
+          student_id: string;
+          first_name: string;
+          last_name: string;
+          attendance_status: string;
+          allergy_badges: Array<{ label: string }>;
+        }>;
+      }>('/teacher/join-class', {
+        method: 'POST',
+        roleOverride: 'TEACHER',
+        body: JSON.stringify({ class_code: joinCode.trim() }),
+      });
+      const label = `${res.room.name} (${res.room.age_band})`;
+      setRooms((prev) => (prev.includes(label) ? prev : [label, ...prev]));
+      setActiveRoom(label);
+      if (res.roster.length > 0) {
+        setRoster(
+          res.roster.map((s) => ({
+            id: s.student_id,
+            name: `${s.first_name} ${s.last_name}`,
+            status: s.attendance_status === 'CHECK_IN' ? 'Checked In' : 'Not Checked In',
+            allergies: s.allergy_badges.map((b) => b.label),
+            approvedPickups: [],
+          })),
+        );
+      }
+      setJoinCode('');
+      showBanner('ok', `Joined class ${res.room.name}.`);
+    } catch {
+      showBanner('error', 'No class found with that code. Check and try again.');
+    }
+  };
+
   const handleSubmitActivityModal = (e: React.FormEvent) => {
     e.preventDefault();
     const parsedAllergens = activityForm.allergens
@@ -170,6 +215,28 @@ export default function TeacherPortalPage() {
       searchValue={search}
       onSearchChange={setSearch}
       leftTitle="Rooms"
+      leftCollapsedItems={[
+        {
+          id: 'clock',
+          label: clockedIn ? 'Clocked In' : 'Clock In',
+          icon: clockedIn ? 'timer_off' : 'timer',
+          active: clockedIn,
+          onClick: () => setClockedIn((v) => !v),
+        },
+        {
+          id: 'switch',
+          label: 'Switch Teacher',
+          icon: 'pin',
+          onClick: () => setPinModalOpen(true),
+        },
+        ...rooms.map((rm) => ({
+          id: `room-${rm}`,
+          label: rm,
+          icon: 'meeting_room',
+          active: activeRoom === rm,
+          onClick: () => setActiveRoom(rm),
+        })),
+      ]}
       rightTitle="Quick Actions"
       sourceCountLabel={`${checkedInCount} in room`}
       promptPlaceholder="Write a quick note for selected children..."
@@ -226,7 +293,21 @@ export default function TeacherPortalPage() {
 
           <div className="space-y-1.5">
             <div className="px-2 text-xs font-medium text-gemini-muted">My Rooms</div>
-            {['Demo Room (2-3y)', 'Toddler Sunbeams (1-2y)', 'Pre-K Explorers (3-4y)'].map((rm) => (
+            <form onSubmit={handleJoinClass} className="mb-2 flex gap-1.5">
+              <input
+                value={joinCode}
+                onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                placeholder="Class ID (XORB9874)"
+                className="min-w-0 flex-1 rounded-full border border-gemini-border bg-gemini-bg px-3 py-1.5 font-mono text-xs focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-full bg-gemini-pill px-3 py-1.5 text-xs font-medium text-gemini-pillText"
+              >
+                Join
+              </button>
+            </form>
+            {rooms.map((rm) => (
               <button
                 key={rm}
                 type="button"

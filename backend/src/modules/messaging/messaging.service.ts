@@ -4,8 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { AuditService } from '../../common/audit/audit.service';
 import { ApiException } from '../../common/errors/api-error';
 import { TenantContext } from '../../common/middleware/tenant-context.middleware';
+import { NotificationClientService } from '../../common/notifications/notification-client.service';
 import { PrismaService } from '../../prisma/prisma.service';
-import { RealtimeService } from '../realtime/realtime.module';
+import { RealtimeService } from '../realtime/realtime.service';
 
 @Injectable()
 export class MessagingService {
@@ -13,6 +14,7 @@ export class MessagingService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly realtime: RealtimeService,
+    private readonly notificationClient: NotificationClientService,
   ) {}
 
   async listThreads(ctx: TenantContext) {
@@ -216,5 +218,158 @@ export class MessagingService {
       return hhmm >= quietHours.start || hhmm < quietHours.end;
     }
     return hhmm >= quietHours.start && hhmm < quietHours.end;
+  }
+
+  async sendBroadcast(
+    ctx: TenantContext,
+    input: {
+      mode: 'GROUP' | 'DIRECT';
+      title: string;
+      body: string;
+      audiences: string[];
+      recipient_email?: string;
+      channels: string[];
+      scheduled_at?: string;
+    },
+  ) {
+    if (!ctx.branchId) {
+      const firstBranch = await this.prisma.branch.findFirst({
+        where: { organizationId: ctx.orgId },
+      });
+      if (!firstBranch) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, 'VALIDATION_ERROR', 'No branch found.');
+      }
+      ctx = { ...ctx, branchId: firstBranch.id };
+    }
+
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const sender = await tx.user.findUnique({
+        where: { id: ctx.userId },
+        select: { fullName: true },
+      });
+
+      const item = await tx.feedItem.create({
+        data: {
+          organizationId: ctx.orgId,
+          branchId: ctx.branchId!,
+          type: 'BROADCAST',
+          audienceScope: AudienceScope.BRANCH,
+          authorId: ctx.userId,
+          payload: {
+            mode: input.mode,
+            title: input.title,
+            body: input.body,
+            audiences: input.audiences,
+            recipient_email: input.recipient_email ?? null,
+            channels: input.channels,
+            scheduled_at: input.scheduled_at ?? null,
+            sender_name: sender?.fullName ?? ctx.role,
+          } as Prisma.InputJsonValue,
+        },
+      });
+
+      await this.audit.logTx(tx, ctx, {
+        entityType: 'feed_item',
+        entityId: item.id,
+        action: 'BROADCAST_SENT',
+        afterState: {
+          mode: input.mode,
+          title: input.title,
+          audiences: input.audiences,
+          channels: input.channels,
+        },
+      });
+
+      this.realtime.emit('feed.new', ctx.orgId, ctx.branchId, {
+        feed_item_id: item.id,
+        type: 'BROADCAST',
+        title: input.title,
+        audiences: input.audiences,
+      });
+
+      const targetMemberships = await tx.membership.findMany({
+        where: {
+          organizationId: ctx.orgId,
+          ...(input.audiences.length > 0 ? { role: { in: input.audiences as never[] } } : {}),
+        },
+        include: {
+          user: {
+            select: {
+              id: true,
+              email: true,
+              deviceSessions: {
+                where: { pushToken: { not: null } },
+                select: { platform: true, pushToken: true },
+              },
+            },
+          },
+        },
+      });
+
+      const recipients = targetMemberships
+        .filter(
+          (m) =>
+            input.mode !== 'DIRECT' ||
+            !input.recipient_email ||
+            m.user.email?.toLowerCase() === input.recipient_email.toLowerCase(),
+        )
+        .map((m) => ({
+          user_id: m.user.id,
+          email: m.user.email,
+          push_tokens: m.user.deviceSessions
+            .filter((d) => Boolean(d.pushToken))
+            .map((d) => ({ platform: d.platform, token: d.pushToken! })),
+        }));
+
+      void this.notificationClient.dispatch({
+        event: 'broadcast.dispatch',
+        organization_id: ctx.orgId,
+        branch_id: ctx.branchId,
+        mode: input.mode,
+        title: input.title,
+        body: input.body,
+        audiences: input.audiences,
+        channels: input.channels as Array<'IN_APP' | 'WEB_PUSH' | 'FCM_PUSH'>,
+        recipients,
+        scheduled_at: input.scheduled_at ?? null,
+      });
+
+      return {
+        id: item.id,
+        status: input.scheduled_at ? 'SCHEDULED' : 'SENT',
+        title: input.title,
+        audiences: input.audiences,
+        channels: input.channels,
+        created_at: item.createdAt,
+      };
+    });
+  }
+
+  async listBroadcasts(ctx: TenantContext) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const items = await tx.feedItem.findMany({
+        where: {
+          organizationId: ctx.orgId,
+          type: 'BROADCAST',
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 30,
+      });
+
+      const visible = items.filter((item) => {
+        if (ctx.role === 'HQ_SUPER_ADMIN' || ctx.role === 'BRANCH_ADMIN') return true;
+        const payload = (item.payload ?? {}) as { audiences?: string[] };
+        const audiences = Array.isArray(payload.audiences) ? payload.audiences : [];
+        return audiences.includes(ctx.role) || (ctx.role === 'STAFF' && audiences.includes('TEACHER'));
+      });
+
+      return {
+        broadcasts: visible.map((i) => ({
+          id: i.id,
+          created_at: i.createdAt,
+          ...(i.payload as Record<string, unknown>),
+        })),
+      };
+    });
   }
 }

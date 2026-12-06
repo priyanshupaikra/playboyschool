@@ -11,6 +11,7 @@ import {
   Put,
   Query,
 } from '@nestjs/common';
+import { z } from 'zod';
 import { Tenant } from '../../common/decorators/tenant.decorator';
 import { Roles } from '../../common/guards/rbac.guard';
 import { TenantContext } from '../../common/middleware/tenant-context.middleware';
@@ -334,5 +335,27 @@ export class FamilyController {
     @Body(new ZodValidationPipe(SubmitFormSchema)) body: ReturnType<typeof SubmitFormSchema.parse>,
   ) {
     return this.familyService.submitForm(ctx, id, body);
+  }
+
+  @Get('links')
+  links(@Tenant() ctx: TenantContext) {
+    return this.familyService.listLinks(ctx);
+  }
+
+  @Post('link-student')
+  @HttpCode(HttpStatus.CREATED)
+  linkStudent(
+    @Tenant() ctx: TenantContext,
+    @Body(
+      new ZodValidationPipe(
+        z.object({
+          student_code: z.string().min(3),
+          relation: z.enum(['FATHER', 'MOTHER', 'GUARDIAN']).default('GUARDIAN'),
+        }),
+      ),
+    )
+    body: { student_code: string; relation: 'FATHER' | 'MOTHER' | 'GUARDIAN' },
+  ) {
+    return this.familyService.requestStudentLink(ctx, body);
   }
 }

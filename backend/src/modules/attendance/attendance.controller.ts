@@ -1,4 +1,5 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Query } from '@nestjs/common';
+import { z } from 'zod';
 import { Tenant } from '../../common/decorators/tenant.decorator';
 import { Roles } from '../../common/guards/rbac.guard';
 import { TenantContext } from '../../common/middleware/tenant-context.middleware';
@@ -41,6 +42,16 @@ export class AttendanceController {
   @Get('teacher/rooms')
   rooms(@Tenant() ctx: TenantContext) {
     return this.attendanceService.getTeacherRooms(ctx);
+  }
+
+  @Post('teacher/join-class')
+  @HttpCode(HttpStatus.OK)
+  joinClass(
+    @Tenant() ctx: TenantContext,
+    @Body(new ZodValidationPipe(z.object({ class_code: z.string().min(4) })))
+    body: { class_code: string },
+  ) {
+    return this.attendanceService.joinClassByCode(ctx, body.class_code);
   }
 
   @Get('teacher/rooms/:id/roster')

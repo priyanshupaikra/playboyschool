@@ -15,6 +15,7 @@ import { TenantContext } from '../../common/middleware/tenant-context.middleware
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import {
   AnnouncementSchema,
+  BroadcastSchema,
   CreateThreadSchema,
   NewsletterSchema,
   QuietHoursSchema,
@@ -95,5 +96,22 @@ export class MessagingController {
     body: ReturnType<typeof QuietHoursSchema.parse>,
   ) {
     return this.messagingService.updateSettings(ctx, body);
+  }
+
+  @Post('broadcasts')
+  @HttpCode(HttpStatus.CREATED)
+  @Roles('HQ_SUPER_ADMIN', 'BRANCH_ADMIN')
+  sendBroadcast(
+    @Tenant() ctx: TenantContext,
+    @Body(new ZodValidationPipe(BroadcastSchema))
+    body: ReturnType<typeof BroadcastSchema.parse>,
+  ) {
+    return this.messagingService.sendBroadcast(ctx, body);
+  }
+
+  @Get('broadcasts')
+  @Roles('HQ_SUPER_ADMIN', 'BRANCH_ADMIN', 'TEACHER', 'STAFF', 'ACCOUNTANT', 'PARENT', 'STUDENT')
+  listBroadcasts(@Tenant() ctx: TenantContext) {
+    return this.messagingService.listBroadcasts(ctx);
   }
 }

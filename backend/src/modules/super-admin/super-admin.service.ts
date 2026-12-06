@@ -2,7 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { Role } from '@prisma/client';
 import { ApiException } from '../../common/errors/api-error';
 import { TenantContext } from '../../common/middleware/tenant-context.middleware';
-import { hashSecret } from '../../common/security/crypto.util';
+import { generateClassCode, hashSecret } from '../../common/security/crypto.util';
 import { PrismaService } from '../../prisma/prisma.service';
 
 @Injectable()
@@ -63,6 +63,7 @@ export class SuperAdminService {
           rooms: b.rooms.map((r) => ({
             id: r.id,
             name: r.name,
+            class_code: r.classCode,
             age_band: r.ageBand,
             capacity: r.capacity,
             max_ratio: r.maxRatio,
@@ -136,6 +137,7 @@ export class SuperAdminService {
               organizationId: org.id,
               branchId: branch.id,
               name: r.name,
+              classCode: generateClassCode(),
               ageBand: r.age_band,
               capacity: r.capacity,
               maxRatio: r.max_ratio,
@@ -182,7 +184,15 @@ export class SuperAdminService {
       return {
         organization: org,
         branch,
-        rooms: createdRooms,
+        rooms: createdRooms.map((r) => ({
+          id: r.id,
+          name: r.name,
+          class_code: r.classCode,
+          age_band: r.ageBand,
+          capacity: r.capacity,
+          max_ratio: r.maxRatio,
+          base_fee_minor: Number(r.baseFeeMinor),
+        })),
         admin: {
           id: adminUser.id,
           full_name: adminUser.fullName,
@@ -321,5 +331,148 @@ export class SuperAdminService {
       take: 50,
     });
     return { logs };
+  }
+
+  async getSchoolData(ctx: TenantContext, orgId?: string) {
+    const orgs = await this.prisma.organization.findMany({
+      where: orgId ? { id: orgId } : undefined,
+      select: { id: true, name: true },
+    });
+
+    const students: Array<Record<string, unknown>> = [];
+    const parents: Array<Record<string, unknown>> = [];
+    const rooms: Array<Record<string, unknown>> = [];
+    const programs: Array<Record<string, unknown>> = [];
+    const invoices: Array<Record<string, unknown>> = [];
+    const staff: Array<Record<string, unknown>> = [];
+    const inquiries: Array<Record<string, unknown>> = [];
+
+    for (const org of orgs) {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT set_config('app.org_id', ${org.id}, true)`;
+        await tx.$executeRaw`SELECT set_config('app.branch_id', '', true)`;
+        await tx.$executeRaw`SELECT set_config('app.role', 'HQ_SUPER_ADMIN', true)`;
+        await tx.$executeRaw`SELECT set_config('app.user_id', ${ctx.userId}, true)`;
+
+        const [orgStudents, orgGuardians, orgRooms, orgPrograms, orgInvoices, orgStaff, orgInquiries] =
+          await Promise.all([
+            tx.student.findMany({
+              where: { organizationId: org.id },
+              include: {
+                roomAssignments: { where: { assignedTo: null }, include: { room: true } },
+                guardianships: true,
+              },
+            }),
+            tx.guardianship.findMany({
+              where: { organizationId: org.id },
+              include: {
+                guardian: { select: { id: true, fullName: true, email: true, phone: true } },
+                student: { select: { firstName: true, lastName: true, studentCode: true } },
+              },
+            }),
+            tx.room.findMany({ where: { organizationId: org.id } }),
+            tx.program.findMany({ where: { organizationId: org.id } }),
+            tx.invoice.findMany({
+              where: { organizationId: org.id },
+              include: { student: { select: { firstName: true, lastName: true } } },
+            }),
+            tx.staffProfile.findMany({
+              where: { organizationId: org.id },
+              include: {
+                user: { select: { fullName: true, email: true } },
+                credentials: true,
+              },
+            }),
+            tx.inquiry.findMany({ where: { organizationId: org.id } }),
+          ]);
+
+        for (const s of orgStudents) {
+          students.push({
+            id: s.id,
+            school: org.name,
+            student_code: s.studentCode,
+            name: `${s.firstName} ${s.lastName}`,
+            status: s.status,
+            room: s.roomAssignments[0]?.room?.name ?? 'Unassigned',
+            parent_count: s.guardianships.length,
+          });
+        }
+        for (const g of orgGuardians) {
+          parents.push({
+            id: g.id,
+            school: org.name,
+            name: g.guardian.fullName,
+            email: g.guardian.email,
+            phone: g.guardian.phone,
+            relation: g.relation,
+            student: `${g.student.firstName} ${g.student.lastName}`,
+            student_code: g.student.studentCode,
+            approved: g.approvedByAdmin,
+          });
+        }
+        for (const r of orgRooms) {
+          rooms.push({
+            id: r.id,
+            school: org.name,
+            name: r.name,
+            class_code: r.classCode,
+            age_band: r.ageBand,
+            capacity: r.capacity,
+            max_ratio: r.maxRatio,
+            base_fee_minor: Number(r.baseFeeMinor),
+          });
+        }
+        for (const p of orgPrograms) {
+          programs.push({
+            id: p.id,
+            school: org.name,
+            name: p.name,
+            age_range: p.ageRange,
+            capacity: p.capacity,
+          });
+        }
+        for (const inv of orgInvoices) {
+          invoices.push({
+            id: inv.id,
+            school: org.name,
+            student: `${inv.student.firstName} ${inv.student.lastName}`,
+            status: inv.status,
+            total_minor: Number(inv.totalMinor),
+            currency: inv.currency,
+            due_date: inv.dueDate.toISOString().slice(0, 10),
+          });
+        }
+        for (const st of orgStaff) {
+          staff.push({
+            id: st.id,
+            school: org.name,
+            name: st.user.fullName,
+            email: st.user.email,
+            is_qualified: st.isQualified,
+            credentials_count: st.credentials.length,
+          });
+        }
+        for (const inq of orgInquiries) {
+          inquiries.push({
+            id: inq.id,
+            school: org.name,
+            parent_name: inq.parentName,
+            student_name: inq.studentName,
+            stage: inq.stage,
+            sibling_enrolled: inq.siblingEnrolled,
+          });
+        }
+      });
+    }
+
+    return {
+      students,
+      parents,
+      rooms,
+      programs,
+      invoices,
+      staff,
+      inquiries,
+    };
   }
 }

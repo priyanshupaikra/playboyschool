@@ -16,6 +16,7 @@ export interface DevSession {
   userId: string;
   role: PortalRole;
   fullName?: string;
+  parentRelation?: 'FATHER' | 'MOTHER' | 'GUARDIAN';
   token?: string;
 }
 
@@ -65,6 +66,13 @@ export async function apiFetch<T>(
   });
 
   if (!res.ok) {
+    if (res.status === 401 && session.token && typeof window !== 'undefined') {
+      window.localStorage.removeItem('xorbay_session');
+      if (!window.location.pathname.startsWith('/login')) {
+        window.location.href = '/login';
+      }
+      throw new Error('Session expired. Please sign in again.');
+    }
     const body = await res.json().catch(() => ({}));
     throw new Error(body?.error?.message || 'Something went wrong. Please try again.');
   }

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { AuditService } from '../../common/audit/audit.service';
 import { ApiException } from '../../common/errors/api-error';
 import { TenantContext } from '../../common/middleware/tenant-context.middleware';
+import { generateStudentCode } from '../../common/security/crypto.util';
 import { PrismaService } from '../../prisma/prisma.service';
 
 @Injectable()
@@ -209,6 +210,7 @@ export class AdmissionsService {
         data: {
           organizationId: inquiry.organizationId,
           branchId: inquiry.branchId,
+          studentCode: generateStudentCode(),
           firstName,
           lastName,
           dob: input.dob ? new Date(input.dob) : new Date('2022-01-01'),

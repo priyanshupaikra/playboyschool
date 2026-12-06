@@ -16,6 +16,14 @@ export interface StudioAction {
   onClick?: () => void;
 }
 
+export interface CollapsedNavItem {
+  id: string;
+  label: string;
+  icon: string;
+  active?: boolean;
+  onClick?: () => void;
+}
+
 interface NotebookShellProps {
   portalName: string;
   roleBadge: string;
@@ -26,10 +34,12 @@ interface NotebookShellProps {
   onViewModeChange?: (mode: 'grid' | 'list') => void;
   leftTitle?: string;
   leftRail?: React.ReactNode;
+  leftCollapsedItems?: CollapsedNavItem[];
   rightTitle?: string;
   rightBanner?: React.ReactNode;
   studioActions?: StudioAction[];
   rightExtra?: React.ReactNode;
+  studioColumns?: 1 | 2;
   promptPlaceholder?: string;
   onPromptSubmit?: (text: string) => void;
   sourceCountLabel?: string;
@@ -54,10 +64,12 @@ export function NotebookShell({
   onViewModeChange,
   leftTitle = 'Sources',
   leftRail,
+  leftCollapsedItems,
   rightTitle = 'Studio',
   rightBanner,
   studioActions,
   rightExtra,
+  studioColumns = 2,
   promptPlaceholder = 'Ask or run a quick action...',
   onPromptSubmit,
   sourceCountLabel,
@@ -65,28 +77,47 @@ export function NotebookShell({
 }: NotebookShellProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const { dark, toggleDark } = useTheme();
+  const { theme, dark, setTheme, toggleDark } = useTheme();
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
+  const [railTooltip, setRailTooltip] = useState<{
+    label: string;
+    top: number;
+    side: 'left' | 'right';
+    x: number;
+  } | null>(null);
   const [mobileDrawer, setMobileDrawer] = useState<null | 'left' | 'right'>(null);
-  const [openMenu, setOpenMenu] = useState<null | 'portal' | 'settings' | 'apps' | 'avatar'>(null);
+  const [openMenu, setOpenMenu] = useState<null | 'portal' | 'settings' | 'apps' | 'avatar' | 'bell'>(null);
   const [usageModalOpen, setUsageModalOpen] = useState(false);
+  const [userSettingsOpen, setUserSettingsOpen] = useState(false);
+  const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [promptText, setPromptText] = useState('');
   const [displayName, setDisplayName] = useState<string | null>(null);
+  const [schoolName, setSchoolName] = useState<string | null>(null);
+  const [broadcasts, setBroadcasts] = useState<Array<{ id: string; title?: string; body?: string; sender_name?: string }>>([]);
   const headerRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const session = getSession();
     if (session.fullName) {
       setDisplayName(session.fullName);
-    } else if (session.token) {
-      apiFetch<{ user?: { fullName?: string } }>('/me')
+    }
+    if (session.token) {
+      apiFetch<{ user?: { fullName?: string }; organization_name?: string | null }>('/me')
         .then((me) => {
           if (me?.user?.fullName) {
             setDisplayName(me.user.fullName);
             setSession({ fullName: me.user.fullName });
           }
+          if (me?.organization_name) {
+            setSchoolName(me.organization_name);
+          }
         })
+        .catch(() => undefined);
+    }
+    if (session.token) {
+      apiFetch<{ broadcasts: Array<{ id: string; title?: string; body?: string; sender_name?: string }> }>('/broadcasts')
+        .then((res) => setBroadcasts(res.broadcasts ?? []))
         .catch(() => undefined);
     }
   }, []);
@@ -102,16 +133,7 @@ export function NotebookShell({
     };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKeyDown);
-    const visiblePortals =
-    roleBadge === 'Admin'
-      ? PORTALS.filter((p) => p.href === '/admin' || p.href === '/kiosk')
-      : roleBadge === 'Teacher' || roleBadge === 'Staff'
-        ? PORTALS.filter((p) => p.href === '/teacher' || p.href === '/kiosk')
-        : roleBadge === 'Parent'
-          ? PORTALS.filter((p) => p.href === '/family')
-          : PORTALS;
-
-  return () => {
+    return () => {
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
@@ -155,7 +177,7 @@ export function NotebookShell({
             : '/login';
 
   return (
-    <div className="flex min-h-screen flex-col bg-gemini-bg text-gemini-text">
+    <div className="flex min-h-screen flex-col bg-gemini-bg text-gemini-text lg:h-screen lg:overflow-hidden">
       {/* Top Gemini NotebookLM Header */}
       <header ref={headerRef} className="sticky top-0 z-30 flex h-16 items-center justify-between gap-2 bg-gemini-bg/95 px-3 backdrop-blur-sm sm:gap-3 sm:px-4 md:px-6">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
@@ -168,9 +190,11 @@ export function NotebookShell({
             </span>
           </Link>
 
-          <span className="max-w-[160px] truncate rounded-full bg-gemini-surface px-3 py-1.5 text-xs font-medium text-gemini-text sm:max-w-none sm:px-3.5 sm:text-sm">
-            {displayName || portalName}
-          </span>
+          {roleBadge !== 'Super Admin' && (
+            <span className="max-w-[160px] truncate rounded-full bg-gemini-surface px-3 py-1.5 text-xs font-medium text-gemini-text sm:max-w-none sm:px-3.5 sm:text-sm">
+              {schoolName || portalName}
+            </span>
+          )}
         </div>
 
         {/* Center Pill Search (Desktop/Tablet) */}
@@ -216,6 +240,41 @@ export function NotebookShell({
             </div>
           )}
 
+          {/* In-App Notification Bell */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setOpenMenu((m) => (m === 'bell' ? null : 'bell'))}
+              className="relative flex h-9 w-9 items-center justify-center rounded-full text-gemini-muted transition hover:bg-gemini-hover"
+              aria-label="Notifications"
+            >
+              <Icon name="notifications" size={20} />
+              {broadcasts.length > 0 && (
+                <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-gemini-primary" />
+              )}
+            </button>
+            {openMenu === 'bell' && (
+              <div className="absolute right-0 mt-2 max-h-80 w-72 overflow-y-auto rounded-3xl border border-gemini-border bg-gemini-elevated p-3 shadow-lg">
+                <div className="mb-2 text-xs font-medium text-gemini-muted">Notifications</div>
+                {broadcasts.length === 0 ? (
+                  <div className="py-4 text-center text-xs text-gemini-muted">No announcements yet.</div>
+                ) : (
+                  <div className="space-y-2">
+                    {broadcasts.slice(0, 6).map((b) => (
+                      <div key={b.id} className="rounded-2xl bg-gemini-surface p-3 text-xs">
+                        <div className="font-medium text-gemini-text">{b.title || 'Announcement'}</div>
+                        <div className="mt-0.5 text-gemini-muted">{b.body}</div>
+                        {b.sender_name && (
+                          <div className="mt-1 text-[10px] text-gemini-muted">From {b.sender_name}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Settings Dropdown */}
           <div className="relative">
             <button
@@ -242,6 +301,17 @@ export function NotebookShell({
                     <span>{dark ? 'Light mode' : 'Dark mode'}</span>
                   </span>
                   <Icon name="chevron_right" size={18} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserSettingsOpen(true);
+                    setOpenMenu(null);
+                  }}
+                  className="flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-sm hover:bg-gemini-hover"
+                >
+                  <Icon name="tune" size={18} />
+                  <span>User Settings</span>
                 </button>
                 <button
                   type="button"
@@ -287,6 +357,17 @@ export function NotebookShell({
                   <div>{roleBadge}</div>
                 </div>
                 <div className="my-1 border-t border-gemini-border" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserSettingsOpen(true);
+                    setOpenMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2 text-sm hover:bg-gemini-hover"
+                >
+                  <Icon name="tune" size={18} />
+                  <span>User Settings</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleLogout}
@@ -345,35 +426,71 @@ export function NotebookShell({
       )}
 
       {/* Main 3-Column NotebookLM Workspace */}
-      <div className="mx-auto flex w-full max-w-[1600px] flex-1 gap-4 px-3 pb-4 pt-1 sm:px-4 md:px-6">
+      <div className="mx-auto flex w-full max-w-[1600px] flex-1 gap-4 px-3 pb-4 pt-1 sm:px-4 md:px-6 lg:min-h-0 lg:overflow-hidden">
         {/* Desktop Left Rail */}
         {leftRail && (
           <aside
-            className={`hidden flex-col rounded-3xl bg-gemini-surface transition-all lg:flex ${
-              leftOpen ? 'w-72 p-4' : 'w-14 items-center p-2'
+            className={`hidden flex-col rounded-3xl bg-gemini-surface transition-all lg:flex lg:min-h-0 ${
+              leftOpen ? 'w-72 p-4' : 'w-16 items-center p-2.5'
             }`}
           >
-            <div className="mb-3 flex w-full items-center justify-between">
+            <div className={`mb-3 flex w-full shrink-0 items-center ${leftOpen ? 'justify-between' : 'justify-center'}`}>
               {leftOpen && <h2 className="text-sm font-medium text-gemini-text">{leftTitle}</h2>}
               <button
                 type="button"
-                onClick={() => setLeftOpen((v) => !v)}
+                onClick={() => {
+                  setLeftOpen((v) => !v);
+                  setRailTooltip(null);
+                }}
+                onMouseEnter={(e) => {
+                  if (leftOpen) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setRailTooltip({ label: `Expand ${leftTitle}`, top: rect.top + rect.height / 2, side: 'left', x: rect.right + 10 });
+                }}
+                onMouseLeave={() => setRailTooltip(null)}
                 className="flex h-8 w-8 items-center justify-center rounded-full text-gemini-muted hover:bg-gemini-hover"
                 aria-label="Toggle left panel"
               >
                 <Icon name="dock_to_right" size={18} />
               </button>
             </div>
-            {leftOpen && <div className="flex-1 overflow-y-auto">{leftRail}</div>}
+            {leftOpen ? (
+              <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-1.5">{leftRail}</div>
+            ) : (
+              leftCollapsedItems && (
+                <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-1.5 overflow-y-auto overflow-x-hidden py-1">
+                  {leftCollapsedItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={item.onClick}
+                      onMouseEnter={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        setRailTooltip({ label: item.label, top: rect.top + rect.height / 2, side: 'left', x: rect.right + 10 });
+                      }}
+                      onMouseLeave={() => setRailTooltip(null)}
+                      aria-label={item.label}
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl transition ${
+                        item.active
+                          ? 'bg-gemini-pill text-gemini-pillText'
+                          : 'text-gemini-text hover:bg-gemini-hover'
+                      }`}
+                    >
+                      <Icon name={item.icon} size={19} />
+                    </button>
+                  ))}
+                </div>
+              )
+            )}
           </aside>
         )}
 
         {/* Center Canvas */}
-        <main className="flex min-w-0 flex-1 flex-col rounded-3xl border border-gemini-border bg-gemini-bg p-3.5 sm:p-5 md:p-6">
-          <div className="flex-1 overflow-y-auto">{children}</div>
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-3xl border border-gemini-border bg-gemini-bg lg:min-h-0">
+          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3.5 sm:p-5 md:p-6">{children}</div>
 
           {onPromptSubmit && (
-            <form onSubmit={handlePrompt} className="mt-4 pt-2">
+            <form onSubmit={handlePrompt} className="px-3.5 pb-3.5 pt-2 sm:px-5 sm:pb-5 md:px-6 md:pb-6">
               <div className="mx-auto flex max-w-3xl items-center gap-2.5 rounded-full border border-gemini-border bg-gemini-surfaceAlt px-3.5 py-2 shadow-sm focus-within:border-gemini-primary sm:gap-3 sm:px-4 sm:py-2.5">
                 <Icon name="tune" className="text-gemini-muted" size={18} />
                 <input
@@ -406,52 +523,120 @@ export function NotebookShell({
         {/* Desktop Right Studio Rail */}
         {hasRightPanel && (
           <aside
-            className={`hidden flex-col rounded-3xl bg-gemini-surface transition-all xl:flex ${
-              rightOpen ? 'w-80 p-4' : 'w-14 items-center p-2'
+            className={`hidden flex-col rounded-3xl bg-gemini-surface transition-all xl:flex xl:min-h-0 ${
+              rightOpen ? (studioColumns === 1 ? 'w-64 p-4' : 'w-80 p-4') : 'w-16 items-center p-2.5'
             }`}
           >
-            <div className="mb-3 flex w-full items-center justify-between">
+            <div className={`mb-3 flex w-full shrink-0 items-center ${rightOpen ? 'justify-between' : 'justify-center'}`}>
               {rightOpen && <h2 className="text-sm font-medium text-gemini-text">{rightTitle}</h2>}
               <button
                 type="button"
-                onClick={() => setRightOpen((v) => !v)}
+                onClick={() => {
+                  setRightOpen((v) => !v);
+                  setRailTooltip(null);
+                }}
+                onMouseEnter={(e) => {
+                  if (rightOpen) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setRailTooltip({
+                    label: `Expand ${rightTitle}`,
+                    top: rect.top + rect.height / 2,
+                    side: 'right',
+                    x: window.innerWidth - rect.left + 10,
+                  });
+                }}
+                onMouseLeave={() => setRailTooltip(null)}
                 className="flex h-8 w-8 items-center justify-center rounded-full text-gemini-muted hover:bg-gemini-hover"
                 aria-label="Toggle studio panel"
               >
                 <Icon name="dock_to_left" size={18} />
               </button>
             </div>
-            {rightOpen && (
-              <div className="flex flex-1 flex-col gap-3 overflow-y-auto">
+            {rightOpen ? (
+              <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overflow-x-hidden pr-1.5">
                 {rightBanner}
                 {studioActions && (
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <div className={studioColumns === 1 ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-2 gap-2.5'}>
                     {studioActions.map((act) => (
                       <button
                         key={act.id}
                         type="button"
                         onClick={act.onClick}
-                        className="flex flex-col items-start gap-1.5 rounded-2xl border border-gemini-border bg-gemini-elevated p-3 text-left transition hover:bg-gemini-hover"
+                        className={
+                          studioColumns === 1
+                            ? 'flex items-center justify-between gap-2.5 rounded-2xl border border-gemini-border bg-gemini-elevated px-3.5 py-2.5 text-left transition hover:bg-gemini-hover'
+                            : 'flex flex-col items-start gap-1.5 rounded-2xl border border-gemini-border bg-gemini-elevated p-3 text-left transition hover:bg-gemini-hover'
+                        }
                       >
-                        <div className="flex w-full items-center justify-between">
-                          <Icon
-                            name={act.icon}
-                            size={18}
-                            className={act.iconColor || 'text-gemini-primary'}
-                          />
-                          {act.badge && (
-                            <span className="rounded-full bg-gemini-pill px-2 py-0.5 text-[10px] font-medium text-gemini-pillText">
-                              {act.badge}
+                        {studioColumns === 1 ? (
+                          <>
+                            <span className="flex items-center gap-2.5">
+                              <Icon
+                                name={act.icon}
+                                size={18}
+                                className={act.iconColor || 'text-gemini-primary'}
+                              />
+                              <span className="text-xs font-medium text-gemini-text">{act.label}</span>
                             </span>
-                          )}
-                        </div>
-                        <span className="text-xs font-medium text-gemini-text">{act.label}</span>
+                            {act.badge && (
+                              <span className="rounded-full bg-gemini-pill px-2 py-0.5 text-[10px] font-medium text-gemini-pillText">
+                                {act.badge}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <div className="flex w-full items-center justify-between">
+                              <Icon
+                                name={act.icon}
+                                size={18}
+                                className={act.iconColor || 'text-gemini-primary'}
+                              />
+                              {act.badge && (
+                                <span className="rounded-full bg-gemini-pill px-2 py-0.5 text-[10px] font-medium text-gemini-pillText">
+                                  {act.badge}
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-xs font-medium text-gemini-text">{act.label}</span>
+                          </>
+                        )}
                       </button>
                     ))}
                   </div>
                 )}
                 {rightExtra}
               </div>
+            ) : (
+              studioActions && (
+                <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto overflow-x-hidden py-1">
+                  {studioActions.map((act) => (
+                    <button
+                      key={act.id}
+                      type="button"
+                      onClick={act.onClick}
+                      onMouseEnter={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        setRailTooltip({
+                          label: act.label,
+                          top: rect.top + rect.height / 2,
+                          side: 'right',
+                          x: window.innerWidth - rect.left + 10,
+                        });
+                      }}
+                      onMouseLeave={() => setRailTooltip(null)}
+                      aria-label={act.label}
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-gemini-border bg-gemini-elevated transition hover:bg-gemini-hover"
+                    >
+                      <Icon
+                        name={act.icon}
+                        size={18}
+                        className={act.iconColor || 'text-gemini-primary'}
+                      />
+                    </button>
+                  ))}
+                </div>
+              )
             )}
           </aside>
         )}
@@ -487,13 +672,17 @@ export function NotebookShell({
                 <>
                   {rightBanner}
                   {studioActions && (
-                    <div className="grid grid-cols-2 gap-2.5">
+                    <div className={studioColumns === 1 ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-2 gap-2.5'}>
                       {studioActions.map((act) => (
                         <button
                           key={act.id}
                           type="button"
                           onClick={act.onClick}
-                          className="flex flex-col items-start gap-1.5 rounded-2xl border border-gemini-border bg-gemini-elevated p-3 text-left"
+                          className={
+                            studioColumns === 1
+                              ? 'flex items-center gap-2.5 rounded-2xl border border-gemini-border bg-gemini-elevated px-3.5 py-2.5 text-left'
+                              : 'flex flex-col items-start gap-1.5 rounded-2xl border border-gemini-border bg-gemini-elevated p-3 text-left'
+                          }
                         >
                           <Icon
                             name={act.icon}
@@ -511,6 +700,79 @@ export function NotebookShell({
             </div>
           </div>
           <div className="flex-1" onClick={() => setMobileDrawer(null)} />
+        </div>
+      )}
+
+      {/* User Settings Modal */}
+      {userSettingsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-4xl bg-gemini-elevated p-6 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-medium">User Settings</h3>
+              <button
+                type="button"
+                onClick={() => setUserSettingsOpen(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-gemini-surface hover:bg-gemini-hover"
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+
+            <div className="mt-5 space-y-5">
+              <div>
+                <div className="text-xs font-medium text-gemini-muted">Appearance</div>
+                <div className="mt-2 grid grid-cols-3 gap-1.5 rounded-full bg-gemini-surface p-1">
+                  {(
+                    [
+                      { id: 'light', label: 'Light', icon: 'light_mode' },
+                      { id: 'dark', label: 'Dark', icon: 'dark_mode' },
+                      { id: 'system', label: 'System', icon: 'contrast' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setTheme(opt.id)}
+                      className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-full text-xs font-medium transition ${
+                        theme === opt.id
+                          ? 'bg-gemini-pill text-gemini-pillText shadow-sm'
+                          : 'text-gemini-muted hover:text-gemini-text'
+                      }`}
+                    >
+                      <Icon name={opt.icon} size={16} />
+                      <span>{opt.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between rounded-2xl bg-gemini-surface p-4">
+                <div>
+                  <div className="text-sm font-medium">Notifications</div>
+                  <div className="text-xs text-gemini-muted">Receive updates & alerts</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setNotificationsEnabled((v) => !v)}
+                  className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+                    notificationsEnabled
+                      ? 'bg-gemini-pill text-gemini-pillText'
+                      : 'bg-gemini-elevated text-gemini-muted'
+                  }`}
+                >
+                  {notificationsEnabled ? 'On' : 'Off'}
+                </button>
+              </div>
+
+              <div className="rounded-2xl bg-gemini-surface p-4 text-xs">
+                <div className="text-gemini-muted">Signed in as</div>
+                <div className="mt-1 text-sm font-medium text-gemini-text">
+                  {displayName || roleBadge}
+                </div>
+                <div className="text-gemini-muted">{roleBadge}</div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -552,6 +814,19 @@ export function NotebookShell({
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Floating Hover Tooltip for Collapsed Icon Rails */}
+      {railTooltip && (
+        <div
+          style={{
+            top: railTooltip.top,
+            ...(railTooltip.side === 'left' ? { left: railTooltip.x } : { right: railTooltip.x }),
+          }}
+          className="pointer-events-none fixed z-50 -translate-y-1/2 whitespace-nowrap rounded-full border border-gemini-border bg-gemini-elevated px-3 py-1.5 text-xs font-medium text-gemini-text shadow-lg"
+        >
+          {railTooltip.label}
         </div>
       )}
     </div>
