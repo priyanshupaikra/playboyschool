@@ -16,6 +16,14 @@ export const CreateStaffSchema = z.union([
   z.object({ staff: z.array(StaffItemSchema).min(1) }),
 ]);
 
+export const UpdateStaffSchema = z.object({
+  full_name: z.string().min(1).optional(),
+  email: z.string().email().optional(),
+  phone: z.string().min(6).nullable().optional(),
+  role: z.enum(['BRANCH_ADMIN', 'TEACHER', 'STAFF', 'ACCOUNTANT']).optional(),
+  assigned_room_ids: z.array(z.string().uuid()).optional(),
+});
+
 export const InviteStaffSchema = z.object({
   staff_ids: z.array(z.string().uuid()).min(1),
 });

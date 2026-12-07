@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
   Query,
 } from '@nestjs/common';
@@ -20,6 +21,7 @@ import {
   CreateStaffSchema,
   InviteStaffSchema,
   TimeOffSchema,
+  UpdateStaffSchema,
 } from './workforce.schemas';
 import { WorkforceService } from './workforce.service';
 
@@ -79,6 +81,17 @@ export class WorkforceController {
   @Roles('HQ_SUPER_ADMIN', 'BRANCH_ADMIN')
   generateStaffCredentials(@Tenant() ctx: TenantContext, @Param('id') id: string) {
     return this.workforceService.generateStaffCredentials(ctx, id);
+  }
+
+  @Patch('staff/:id')
+  @Roles('HQ_SUPER_ADMIN', 'BRANCH_ADMIN')
+  updateStaff(
+    @Tenant() ctx: TenantContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(UpdateStaffSchema))
+    body: ReturnType<typeof UpdateStaffSchema.parse>,
+  ) {
+    return this.workforceService.updateStaff(ctx, id, body);
   }
 
   @Get('schedules/mine')

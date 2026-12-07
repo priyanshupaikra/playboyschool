@@ -1069,6 +1069,38 @@ export class FamilyService {
   async listPickups(ctx: TenantContext, studentId: string) {
     return this.prisma.withTenantContext(ctx, async (tx) => {
       await this.assertStudentLinked(tx, ctx, studentId);
+      const guardianships = await tx.guardianship.findMany({
+        where: {
+          studentId,
+          organizationId: ctx.orgId,
+          relation: { in: ['FATHER', 'MOTHER', 'Father', 'Mother', 'father', 'mother'] },
+        },
+        include: {
+          guardian: {
+            select: {
+              id: true,
+              fullName: true,
+              phone: true,
+              email: true,
+            },
+          },
+        },
+      });
+
+      const permanentParentPickups = guardianships
+        .sort((a, b) => (a.relation.toUpperCase() === 'FATHER' ? -1 : b.relation.toUpperCase() === 'FATHER' ? 1 : 0))
+        .map((g) => ({
+          id: `guardian-${g.guardianId}`,
+          fullName: g.guardian.fullName,
+          relation: g.relation.toUpperCase() === 'FATHER' ? 'Father' : 'Mother',
+          phone: g.guardian.phone ?? null,
+          email: g.guardian.email ?? null,
+          isOneTime: false,
+          isPermanent: true,
+          validDate: null,
+          createdAt: null,
+        }));
+
       const pickups = await tx.approvedPickup.findMany({
         where: { studentId, organizationId: ctx.orgId },
         select: {
@@ -1080,8 +1112,19 @@ export class FamilyService {
           validDate: true,
           createdAt: true,
         },
+        orderBy: { createdAt: 'asc' },
       });
-      return { pickups };
+
+      return {
+        pickups: [
+          ...permanentParentPickups,
+          ...pickups.map((p) => ({
+            ...p,
+            email: null as string | null,
+            isPermanent: false,
+          })),
+        ],
+      };
     });
   }
 
@@ -1121,6 +1164,13 @@ export class FamilyService {
   }
 
   async removePickup(ctx: TenantContext, studentId: string, pickupId: string) {
+    if (pickupId.startsWith('guardian-')) {
+      throw new ApiException(
+        HttpStatus.BAD_REQUEST,
+        'VALIDATION_ERROR',
+        'Father and Mother are permanent approved pickups and cannot be removed.',
+      );
+    }
     return this.prisma.withTenantContext(ctx, async (tx) => {
       await this.assertStudentLinked(tx, ctx, studentId);
       const existing = await tx.approvedPickup.findFirst({

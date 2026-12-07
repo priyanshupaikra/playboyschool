@@ -10,39 +10,12 @@ import { apiFetch, getSession, uploadMediaFile } from '../../lib/api';
 type FamilyTab = 'feed' | 'billing' | 'chat' | 'safety' | 'pickups' | 'learning';
 type FamilyModal = null | 'pickup' | 'pay' | 'allergy';
 
-const DEMO_FEED = [
-  {
-    id: 'f1',
-    time: '10:30 AM',
-    title: 'Morning Fruit & Oats Bowl',
-    detail: 'Finished 100% · Safe for allergies',
-    icon: 'restaurant',
-  },
-  {
-    id: 'f2',
-    time: '11:45 AM',
-    title: 'Block Tower (8 blocks)',
-    detail: 'Shared by Ms. Anjali Verma',
-    icon: 'stars',
-  },
-  {
-    id: 'f3',
-    time: '1:15 PM',
-    title: 'Afternoon Nap · 1h 20m',
-    detail: '1:15 PM to 2:35 PM',
-    icon: 'bedtime',
-  },
-];
-
 export default function FamilyPortalPage() {
   const [tab, setTab] = useState<FamilyTab>('feed');
   const [modal, setModal] = useState<FamilyModal>(null);
   const [search, setSearch] = useState('');
-  const [allergens, setAllergens] = useState<string[]>(['Peanuts', 'Dairy']);
-  const [pickups, setPickups] = useState([
-    { id: 'pk-1', fullName: 'Bhoopender Yadav', relation: 'Father', isOneTime: false },
-    { id: 'pk-2', fullName: 'Sonal Yadav', relation: 'Mother', isOneTime: false },
-  ]);
+  const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
+  const [allergens, setAllergens] = useState<string[]>([]);
   const [checkinPin, setCheckinPin] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [activeChannel, setActiveChannel] = useState<'ADMIN' | 'TEACHER_STAFF'>('TEACHER_STAFF');
@@ -79,10 +52,14 @@ export default function FamilyPortalPage() {
   const primaryChild = statusQuery.data?.children?.[0] ?? null;
   const childFullName = primaryChild
     ? `${primaryChild.first_name} ${primaryChild.last_name}`.trim()
-    : 'Samarth Yadav';
+    : statusQuery.isLoading
+      ? 'Loading child...'
+      : 'No linked child';
   const childRoomLabel = primaryChild?.room
     ? `${primaryChild.room}${primaryChild.class_code ? ` (${primaryChild.class_code})` : ''}`
-    : 'Unassigned';
+    : statusQuery.isLoading
+      ? 'Loading class...'
+      : 'Unassigned';
   const childStatusLabel =
     primaryChild?.status === 'CHECK_IN' || primaryChild?.status === 'TRANSFER_IN'
       ? 'In Class'
@@ -92,7 +69,9 @@ export default function FamilyPortalPage() {
           ? 'Absent'
           : primaryChild
             ? 'Not Checked In'
-            : 'In Room';
+            : statusQuery.isLoading
+              ? '...'
+              : '—';
   const childAllergens = primaryChild ? (primaryChild.allergens ?? []) : allergens;
 
   const feedQuery = useQuery({
@@ -218,20 +197,18 @@ export default function FamilyPortalPage() {
     }
   };
 
-  const [pickupForm, setPickupForm] = useState({ full_name: '', relation: '', is_one_time: false });
+  const [pickupForm, setPickupForm] = useState({ full_name: '', relation: '', phone: '', is_one_time: false });
   const [newAllergen, setNewAllergen] = useState('');
   const [payProvider, setPayProvider] = useState<'razorpay' | 'stripe'>('razorpay');
   const [weaknessNote, setWeaknessNote] = useState('Needs gentle reassurance during nap transition and loud noises.');
   const [carePrefsNote, setCarePrefsNote] = useState('Loves building blocks, fruit bowls, and outdoor sand play.');
   const [editingFixedSection, setEditingFixedSection] = useState<null | 'weakness' | 'prefs'>(null);
   const [newParentNote, setNewParentNote] = useState('');
-  const [parentNotes, setParentNotes] = useState<Array<{ id: string; text: string; author: string; time: string }>>([
-    { id: 'pn-1', text: 'Please apply sunscreen before afternoon outdoor play.', author: 'Mother', time: '09:15 AM' },
-  ]);
+  const [parentNotes, setParentNotes] = useState<Array<{ id: string; text: string; author: string; time: string }>>([]);
   const [showFeeDistribution, setShowFeeDistribution] = useState(false);
   const [payMode, setPayMode] = useState<'FULL' | 'PARTIAL'>('FULL');
-  const [partialAmount, setPartialAmount] = useState('5000');
-  const [balanceDue, setBalanceDue] = useState(14500);
+  const [partialAmount, setPartialAmount] = useState('0');
+  const [balanceDue, setBalanceDue] = useState(0);
   const [paymentHistory, setPaymentHistory] = useState<
     Array<{
       id: string;
@@ -242,35 +219,7 @@ export default function FamilyPortalPage() {
       amount: number;
       status: 'Paid';
     }>
-  >([
-    {
-      id: 'RCP-2026-1101',
-      date: '2026-11-01',
-      title: 'November Tuition & Activities',
-      method: 'Razorpay · UPI',
-      type: 'Full',
-      amount: 14500,
-      status: 'Paid',
-    },
-    {
-      id: 'RCP-2026-1002',
-      date: '2026-10-12',
-      title: 'October Balance Payment',
-      method: 'Stripe · Card',
-      type: 'Partial',
-      amount: 6500,
-      status: 'Paid',
-    },
-    {
-      id: 'RCP-2026-1001',
-      date: '2026-10-01',
-      title: 'October First Installment',
-      method: 'Razorpay · UPI',
-      type: 'Partial',
-      amount: 8000,
-      status: 'Paid',
-    },
-  ]);
+  >([]);
   const [relationLabel, setRelationLabel] = useState<'Father' | 'Mother' | 'Guardian'>('Parent' as never);
 
   useEffect(() => {
@@ -289,21 +238,73 @@ export default function FamilyPortalPage() {
     setTimeout(() => setToast(null), 3500);
   };
 
+  const pickupsQuery = useQuery({
+    queryKey: ['family-pickups', primaryChild?.student_id],
+    queryFn: () =>
+      apiFetch<{
+        pickups: Array<{
+          id: string;
+          fullName: string;
+          relation: string;
+          phone?: string | null;
+          email?: string | null;
+          isOneTime: boolean;
+          isPermanent?: boolean;
+        }>;
+      }>(`/family/students/${primaryChild!.student_id}/pickups`, { roleOverride: 'PARENT' }),
+    enabled: Boolean(primaryChild?.student_id),
+    retry: false,
+  });
+
+  const pickups = pickupsQuery.data?.pickups ?? [];
+
   const handleAddPickup = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPickups((prev) => [
-      ...prev,
-      {
-        id: `pk-${Date.now()}`,
-        fullName: pickupForm.full_name,
-        relation: pickupForm.relation,
-        isOneTime: pickupForm.is_one_time,
-      },
-    ]);
-    setPickupForm({ full_name: '', relation: '', is_one_time: false });
-    setModal(null);
-    setTab('pickups');
-    notify('Pickup person added.');
+    if (!primaryChild?.student_id) return;
+    const payloadBase = {
+      full_name: pickupForm.full_name.trim(),
+      relation: pickupForm.relation.trim(),
+      ...(pickupForm.phone.trim() ? { phone: pickupForm.phone.trim() } : {}),
+    };
+    try {
+      if (pickupForm.is_one_time) {
+        await apiFetch(`/family/students/${primaryChild.student_id}/pickups/one-time`, {
+          method: 'POST',
+          roleOverride: 'PARENT',
+          body: JSON.stringify({
+            ...payloadBase,
+            valid_date: new Date().toISOString().slice(0, 10),
+          }),
+        });
+      } else {
+        await apiFetch(`/family/students/${primaryChild.student_id}/pickups`, {
+          method: 'POST',
+          roleOverride: 'PARENT',
+          body: JSON.stringify(payloadBase),
+        });
+      }
+      await pickupsQuery.refetch();
+      setPickupForm({ full_name: '', relation: '', phone: '', is_one_time: false });
+      setModal(null);
+      setTab('pickups');
+      notify('Pickup person added.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to add pickup person.');
+    }
+  };
+
+  const handleRemovePickup = async (pickupId: string) => {
+    if (!primaryChild?.student_id) return;
+    try {
+      await apiFetch(`/family/students/${primaryChild.student_id}/pickups/${pickupId}`, {
+        method: 'DELETE',
+        roleOverride: 'PARENT',
+      });
+      await pickupsQuery.refetch();
+      notify('Pickup person removed.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to remove pickup person.');
+    }
   };
 
   const handleSaveAllergy = (e: React.FormEvent) => {
@@ -374,7 +375,7 @@ export default function FamilyPortalPage() {
             {childFullName} · {childStatusLabel}
           </div>
           <p className="mt-1 opacity-80">
-            {primaryChild ? childRoomLabel : 'Demo Room'}
+            {childRoomLabel}
             {primaryChild?.since
               ? ` since ${new Date(primaryChild.since).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}`
               : ''}
@@ -391,7 +392,7 @@ export default function FamilyPortalPage() {
               </span>
             </div>
             <div className="mt-1 text-xs text-gemini-muted">
-              {primaryChild ? childRoomLabel : 'Demo Room'} · {relationLabel}
+              {childRoomLabel} · {relationLabel}
             </div>
             <div className="mt-2">
               <AllergyBadge allergens={childAllergens} />
@@ -551,53 +552,7 @@ export default function FamilyPortalPage() {
           }),
         ].sort((a, b) => b.sortMs - a.sortMs);
 
-        const fallbackEntries: TimelineEntry[] =
-          entries.length > 0
-            ? entries
-            : [
-                {
-                  id: 'demo-in',
-                  category: 'IN_OUT',
-                  icon: 'login',
-                  iconBg: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
-                  title: 'Samarth Yadav Checked In',
-                  detail: 'Arrived safely in Demo Room',
-                  teacher: 'Ms. Anjali Verma',
-                  audience: 'For Samarth Yadav',
-                  isAllClass: false,
-                  timeLabel: '08:42 AM',
-                  dateLabel: 'Today',
-                  sortMs: 4,
-                },
-                {
-                  id: 'demo-photo-all',
-                  category: 'PHOTOS',
-                  icon: 'photo_camera',
-                  iconBg: 'bg-purple-500/15 text-purple-600 dark:text-purple-300',
-                  title: 'Morning Circle & Finger Painting',
-                  detail: 'Shared with the whole class during creative art time!',
-                  teacher: 'Ms. Anjali Verma',
-                  audience: 'All Class · Demo Room',
-                  isAllClass: true,
-                  timeLabel: '10:15 AM',
-                  dateLabel: 'Today',
-                  sortMs: 3,
-                },
-                ...DEMO_FEED.map((f, idx) => ({
-                  id: f.id,
-                  category: 'ACTIVITIES' as const,
-                  icon: f.icon,
-                  iconBg: 'bg-amber-500/15 text-amber-600 dark:text-amber-300',
-                  title: f.title,
-                  detail: f.detail,
-                  teacher: 'Ms. Anjali Verma',
-                  audience: 'For Samarth Yadav',
-                  isAllClass: false,
-                  timeLabel: f.time,
-                  dateLabel: 'Today',
-                  sortMs: 2 - idx,
-                })),
-              ];
+        const fallbackEntries: TimelineEntry[] = feedQuery.isLoading ? [] : entries;
 
         const filteredEntries = fallbackEntries.filter((e) => {
           const matchesFilter = feedFilter === 'ALL' || e.category === feedFilter;
@@ -728,20 +683,25 @@ export default function FamilyPortalPage() {
                   )}
 
                   {item.photoUrl && (
-                    <div className="mt-3 overflow-hidden rounded-2xl border border-gemini-border bg-gemini-surfaceAlt">
+                    <button
+                      type="button"
+                      onClick={() => setLightboxPhoto(item.photoUrl!)}
+                      className="mt-2.5 inline-block max-w-[260px] overflow-hidden rounded-2xl border border-gemini-border bg-gemini-surfaceAlt text-left transition hover:opacity-95"
+                    >
                       <img
+                        loading="lazy"
                         src={item.photoUrl}
                         alt={item.title}
-                        className="max-h-72 w-full object-cover"
+                        className="max-h-60 w-auto object-contain"
                       />
-                    </div>
+                    </button>
                   )}
                   {item.videoUrl && (
-                    <div className="mt-3 overflow-hidden rounded-2xl border border-gemini-border bg-gemini-surfaceAlt">
+                    <div className="mt-2.5 inline-block max-w-[280px] overflow-hidden rounded-2xl border border-gemini-border bg-gemini-surfaceAlt">
                       <video
                         src={item.videoUrl}
                         controls
-                        className="max-h-72 w-full"
+                        className="max-h-60 w-full"
                       />
                     </div>
                   )}
@@ -1448,19 +1408,57 @@ export default function FamilyPortalPage() {
               </button>
             </div>
             <div className="mt-3 space-y-2">
-              {pickups.map((pk) => (
-                <div key={pk.id} className="flex items-center justify-between rounded-2xl bg-gemini-elevated px-4 py-2.5 text-sm">
-                  <div>
-                    <span className="font-medium">{pk.fullName}</span>{' '}
-                    <span className="text-xs text-gemini-muted">({pk.relation})</span>
-                  </div>
-                  {pk.isOneTime && (
-                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] text-amber-800 dark:bg-amber-950 dark:text-amber-300">
-                      Today Only
-                    </span>
-                  )}
+              {pickupsQuery.isLoading ? (
+                <div className="rounded-2xl bg-gemini-elevated px-4 py-3 text-xs text-gemini-muted">
+                  Loading approved pickups...
                 </div>
-              ))}
+              ) : pickups.length === 0 ? (
+                <div className="rounded-2xl bg-gemini-elevated px-4 py-3 text-xs text-gemini-muted">
+                  No approved pickups yet.
+                </div>
+              ) : (
+                pickups.map((pk) => {
+                  const contact = [pk.phone, pk.email].filter(Boolean).join(' · ');
+                  return (
+                    <div key={pk.id} className="flex items-center justify-between gap-3 rounded-2xl bg-gemini-elevated px-4 py-3 text-sm">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium">{pk.fullName}</span>
+                          <span className="text-xs text-gemini-muted">({pk.relation})</span>
+                        </div>
+                        {contact && (
+                          <div className="mt-0.5 truncate text-xs text-gemini-muted">
+                            {contact}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {pk.isPermanent ? (
+                          <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                            Permanent
+                          </span>
+                        ) : (
+                          <>
+                            {pk.isOneTime && (
+                              <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                                Today Only
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleRemovePickup(pk.id)}
+                              aria-label={`Remove ${pk.fullName}`}
+                              className="flex h-8 w-8 items-center justify-center rounded-full bg-gemini-surface text-gemini-muted transition hover:text-allergy"
+                            >
+                              <Icon name="delete" size={16} />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>
@@ -1501,6 +1499,13 @@ export default function FamilyPortalPage() {
                 placeholder="Relation (e.g. Grandmother)"
                 value={pickupForm.relation}
                 onChange={(e) => setPickupForm({ ...pickupForm, relation: e.target.value })}
+                className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
+              />
+              <input
+                type="tel"
+                placeholder="Phone (optional)"
+                value={pickupForm.phone}
+                onChange={(e) => setPickupForm({ ...pickupForm, phone: e.target.value })}
                 className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
               />
               <label className="flex items-center gap-2 text-sm">
@@ -1587,6 +1592,27 @@ export default function FamilyPortalPage() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {lightboxPhoto && (
+        <div
+          onClick={() => setLightboxPhoto(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxPhoto(null)}
+            aria-label="Close photo preview"
+            className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+          >
+            <Icon name="close" size={22} />
+          </button>
+          <img
+            src={lightboxPhoto}
+            alt="Full preview"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[88vh] max-w-[92vw] rounded-2xl object-contain shadow-2xl"
+          />
         </div>
       )}
     </NotebookShell>

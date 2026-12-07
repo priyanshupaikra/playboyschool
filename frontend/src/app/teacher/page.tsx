@@ -1,11 +1,21 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import React, { useEffect, useRef, useState } from 'react';
 import { AllergyBadge } from '../../components/AllergyBadge';
 import { Icon } from '../../components/Icon';
 import { NotebookShell, StudioAction } from '../../components/NotebookShell';
-import { StaffChatInbox } from '../../components/StaffChatInbox';
 import { apiFetch, uploadMediaFile } from '../../lib/api';
+
+const StaffChatInbox = dynamic(
+  () => import('../../components/StaffChatInbox').then((m) => m.StaffChatInbox),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="p-6 text-xs text-gemini-muted">Loading parent chats...</div>
+    ),
+  },
+);
 
 interface RosterStudent {
   id: string;
@@ -15,55 +25,18 @@ interface RosterStudent {
   approvedPickups: Array<{ id: string; name: string; relation: string }>;
 }
 
-const INITIAL_ROSTER: RosterStudent[] = [
-  {
-    id: 'stu-1',
-    name: 'Samarth Yadav',
-    status: 'Checked In',
-    allergies: ['Peanuts', 'Dairy'],
-    approvedPickups: [
-      { id: 'pk-1', name: 'Bhoopender Yadav', relation: 'Father' },
-      { id: 'pk-2', name: 'Sonal Yadav', relation: 'Mother' },
-    ],
-  },
-  {
-    id: 'stu-2',
-    name: 'Riya Mehta',
-    status: 'Checked In',
-    allergies: [],
-    approvedPickups: [{ id: 'pk-3', name: 'Aarav Mehta', relation: 'Father' }],
-  },
-  {
-    id: 'stu-3',
-    name: 'Kabir Sharma',
-    status: 'Not Checked In',
-    allergies: ['Eggs'],
-    approvedPickups: [{ id: 'pk-4', name: 'Neha Sharma', relation: 'Mother' }],
-  },
-  {
-    id: 'stu-4',
-    name: 'Ananya Rao',
-    status: 'Checked In',
-    allergies: [],
-    approvedPickups: [{ id: 'pk-5', name: 'Vikram Rao', relation: 'Father' }],
-  },
-];
-
 export default function TeacherPortalPage() {
-  const [roster, setRoster] = useState<RosterStudent[]>(INITIAL_ROSTER);
+  const [roster, setRoster] = useState<RosterStudent[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [activeRoom, setActiveRoom] = useState('Demo Room (2-3y)');
+  const [activeRoom, setActiveRoom] = useState('');
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [teacherView, setTeacherView] = useState<'home' | 'roster' | 'chats'>('home');
   const [search, setSearch] = useState('');
   const [banner, setBanner] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
   const [checkoutStudent, setCheckoutStudent] = useState<RosterStudent | null>(null);
   const [joinCode, setJoinCode] = useState('');
-  const [rooms, setRooms] = useState<string[]>([
-    'Demo Room (2-3y)',
-    'Toddler Sunbeams (1-2y)',
-    'Pre-K Explorers (3-4y)',
-  ]);
+  const [rooms, setRooms] = useState<string[]>([]);
+  const [roomsLoading, setRoomsLoading] = useState(true);
   const [roomIdMap, setRoomIdMap] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -85,7 +58,8 @@ export default function TeacherPortalPage() {
         setActiveRoom(labels[0]);
         setActiveRoomId(fetched[0].id);
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => setRoomsLoading(false));
   }, []);
 
   useEffect(() => {
@@ -197,6 +171,7 @@ export default function TeacherPortalPage() {
   const [mediaIsVideo, setMediaIsVideo] = useState(false);
   const [mediaCaption, setMediaCaption] = useState('');
   const [mediaUploading, setMediaUploading] = useState(false);
+  const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
   const [studentDropdownOpen, setStudentDropdownOpen] = useState(false);
   const [roomFeedFilter, setRoomFeedFilter] = useState<'ALL' | 'PHOTOS' | 'ACTIVITIES'>('ALL');
   const [quickPostText, setQuickPostText] = useState('');
@@ -217,38 +192,7 @@ export default function TeacherPortalPage() {
       photoUrl?: string;
       videoUrl?: string;
     }>
-  >([
-    {
-      id: 'rf-1',
-      room: 'Demo Room (2-3y)',
-      type: 'Today Plan',
-      title: "Today's Plan: Colours & Shapes",
-      notes: 'Circle time at 9:30 AM, finger painting at 10:30 AM, story & music at 11:30 AM.',
-      audience: 'All Class',
-      isAllClass: true,
-      time: '09:00 AM',
-    },
-    {
-      id: 'rf-2',
-      room: 'Toddler Sunbeams (1-2y)',
-      type: 'Today Plan',
-      title: "Today's Plan: Sensory Play & Rhymes",
-      notes: 'Soft blocks & sensory bins at 9:30 AM, fruit snack at 10:30 AM, nap at 12:30 PM.',
-      audience: 'All Class',
-      isAllClass: true,
-      time: '09:00 AM',
-    },
-    {
-      id: 'rf-3',
-      room: 'Pre-K Explorers (3-4y)',
-      type: 'Today Plan',
-      title: "Today's Plan: Phonics & Nature Walk",
-      notes: 'Letter sounds at 9:30 AM, garden observation at 10:45 AM, clay modeling at 11:30 AM.',
-      audience: 'All Class',
-      isAllClass: true,
-      time: '09:00 AM',
-    },
-  ]);
+  >([]);
   const [activityForm, setActivityForm] = useState({
     type: 'Meal' as 'Today Plan' | 'Meal' | 'Nap' | 'Potty' | 'Photo' | 'Medicine' | 'Health',
     notes: '',
@@ -950,13 +894,17 @@ export default function TeacherPortalPage() {
                     </div>
                     {item.notes && <p className="mt-2.5 text-sm leading-relaxed text-gemini-muted">{item.notes}</p>}
                     {item.photoUrl && (
-                      <div className="mt-3 overflow-hidden rounded-2xl border border-gemini-border">
-                        <img src={item.photoUrl} alt={item.title} className="max-h-72 w-full object-cover" />
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setLightboxPhoto(item.photoUrl!)}
+                        className="mt-2.5 inline-block max-w-[260px] overflow-hidden rounded-2xl border border-gemini-border bg-gemini-surfaceAlt text-left transition hover:opacity-95"
+                      >
+                        <img loading="lazy" src={item.photoUrl} alt={item.title} className="max-h-60 w-auto object-contain" />
+                      </button>
                     )}
                     {item.videoUrl && (
-                      <div className="mt-3 overflow-hidden rounded-2xl border border-gemini-border">
-                        <video src={item.videoUrl} controls className="max-h-72 w-full" />
+                      <div className="mt-2.5 inline-block max-w-[280px] overflow-hidden rounded-2xl border border-gemini-border bg-gemini-surfaceAlt">
+                        <video src={item.videoUrl} controls className="max-h-60 w-full" />
                       </div>
                     )}
                   </div>
@@ -1603,6 +1551,27 @@ export default function TeacherPortalPage() {
         </div>
       )}
       </>
+      )}
+      {lightboxPhoto && (
+        <div
+          onClick={() => setLightboxPhoto(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxPhoto(null)}
+            aria-label="Close photo preview"
+            className="absolute right-4 top-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+          >
+            <Icon name="close" size={22} />
+          </button>
+          <img
+            src={lightboxPhoto}
+            alt="Full preview"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[88vh] max-w-[92vw] rounded-2xl object-contain shadow-2xl"
+          />
+        </div>
       )}
     </NotebookShell>
   );

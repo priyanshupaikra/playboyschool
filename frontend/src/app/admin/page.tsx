@@ -1,13 +1,22 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import React, { useEffect, useState } from 'react';
-import { BroadcastComposer } from '../../components/BroadcastComposer';
 import { Icon } from '../../components/Icon';
 import { NotebookShell, StudioAction } from '../../components/NotebookShell';
-import { StaffChatInbox } from '../../components/StaffChatInbox';
 import { apiFetch, getSession, uploadMediaFile } from '../../lib/api';
+
+const StaffChatInbox = dynamic(
+  () => import('../../components/StaffChatInbox').then((m) => m.StaffChatInbox),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="p-6 text-xs text-gemini-muted">Loading parent chats...</div>
+    ),
+  },
+);
 
 type AdminTab =
   | 'overview'
@@ -84,24 +93,22 @@ interface AdminRoomRow {
   }>;
 }
 
-const INITIAL_INQUIRIES = [
-  { id: 'inq-1', parentName: 'Aarav Mehta', studentName: 'Riya Mehta', stage: 'New Inquiry', siblingEnrolled: true },
-  { id: 'inq-2', parentName: 'Neha Sharma', studentName: 'Kabir Sharma', stage: 'Tour Scheduled', siblingEnrolled: false },
-  { id: 'inq-3', parentName: 'Vikram Rao', studentName: 'Ananya Rao', stage: 'Waitlisted', siblingEnrolled: true },
-  { id: 'inq-4', parentName: 'Priya Nair', studentName: 'Dev Nair', stage: 'Offer Sent', siblingEnrolled: false },
-];
+interface InquiryItem {
+  id: string;
+  parentName: string;
+  studentName: string;
+  stage: string;
+  siblingEnrolled: boolean;
+}
 
-const INITIAL_INVOICES = [
-  { id: 'INV-101', student_id: 'Samarth Yadav', status: 'Paid', total_minor: 1450000, currency: 'INR', due_date: '2026-12-01' },
-  { id: 'INV-102', student_id: 'Riya Mehta', status: 'Due', total_minor: 1450000, currency: 'INR', due_date: '2026-12-10' },
-  { id: 'INV-103', student_id: 'Kabir Sharma', status: 'Overdue', total_minor: 1620000, currency: 'INR', due_date: '2026-11-28' },
-];
-
-const INITIAL_STAFF = [
-  { id: 'st-1', fullName: 'Anjali Verma', role: 'Teacher', status: 'Clocked In', room: 'Demo Room', credentialAlert: 'Valid' },
-  { id: 'st-2', fullName: 'Rohan Kapoor', role: 'Teacher', status: 'Clocked In', room: 'Toddler Sunbeams', credentialAlert: '15 days left' },
-  { id: 'st-3', fullName: 'Meera Joshi', role: 'Staff', status: 'Off Shift', room: 'Pre-K Explorers', credentialAlert: '7 days left' },
-];
+interface InvoiceItem {
+  id: string;
+  student_id: string;
+  status: string;
+  total_minor: number;
+  currency: string;
+  due_date: string;
+}
 
 function formatLabel(value: string) {
   return value
@@ -154,15 +161,14 @@ export default function AdminPortalPage() {
   const [newExpenseAmount, setNewExpenseAmount] = useState('');
   const [modal, setModal] = useState<AdminModal>(null);
   const [actionToast, setActionToast] = useState<string | null>(null);
-  const [adminMsgTab, setAdminMsgTab] = useState<'chats' | 'broadcast'>('chats');
+  const [adminMsgTab, setAdminMsgTab] = useState<'parent' | 'staff'>('parent');
   const [attendancePeriod, setAttendancePeriod] = useState<'week' | 'month' | 'term'>('week');
 
-  const [localInquiries, setLocalInquiries] = useState(INITIAL_INQUIRIES);
-  const [localInvoices, setLocalInvoices] = useState(INITIAL_INVOICES);
-  const [localStaff, setLocalStaff] = useState(INITIAL_STAFF);
+  const [localInquiries, setLocalInquiries] = useState<InquiryItem[]>([]);
+  const [localInvoices, setLocalInvoices] = useState<InvoiceItem[]>([]);
 
   const [inqForm, setInqForm] = useState({ parent_name: '', parent_email: '', student_name: '', sibling_enrolled: false });
-  const [chargeForm, setChargeForm] = useState({ student_label: 'Samarth Yadav', description: 'Monthly Tuition', amount_inr: '14500' });
+  const [chargeForm, setChargeForm] = useState({ student_label: '', description: 'Monthly Tuition', amount_inr: '14500' });
   const [annForm, setAnnForm] = useState({ title: '', body: '', audience_scope: 'BRANCH' as 'BRANCH' | 'ROOM' });
   const [staffForm, setStaffForm] = useState({
     full_name: '',
@@ -177,6 +183,15 @@ export default function AdminPortalPage() {
     email: string | null;
     temporary_password: string;
   } | null>(null);
+  const [editingStaff, setEditingStaff] = useState<{
+    id: string;
+    full_name: string;
+    email: string;
+    phone: string;
+    role: 'TEACHER' | 'STAFF' | 'BRANCH_ADMIN' | 'ACCOUNTANT';
+    assigned_room_ids: string[];
+  } | null>(null);
+  const [savingStaffEdit, setSavingStaffEdit] = useState(false);
   const [roomForm, setRoomForm] = useState({
     name: '',
     age_band: '2-3y',
@@ -289,7 +304,7 @@ export default function AdminPortalPage() {
   const admissionsQuery = useQuery({
     queryKey: ['admissions-dashboard'],
     queryFn: () =>
-      apiFetch<{ applicants: typeof INITIAL_INQUIRIES }>('/admissions/dashboard', {
+      apiFetch<{ applicants: InquiryItem[] }>('/admissions/dashboard', {
         roleOverride: 'BRANCH_ADMIN',
       }),
     enabled: authorized,
@@ -299,7 +314,7 @@ export default function AdminPortalPage() {
   const invoicesQuery = useQuery({
     queryKey: ['billing-invoices'],
     queryFn: () =>
-      apiFetch<{ items: typeof INITIAL_INVOICES }>('/billing/invoices', {
+      apiFetch<{ items: InvoiceItem[] }>('/billing/invoices', {
         roleOverride: 'BRANCH_ADMIN',
       }),
     enabled: authorized,
@@ -984,7 +999,7 @@ export default function AdminPortalPage() {
     { id: 'admit', label: 'New Inquiry', icon: 'person_add', onClick: () => setModal('inquiry') },
     { id: 'charge', label: 'Add Charge', icon: 'receipt_long', onClick: () => setModal('charge') },
     { id: 'staff', label: 'Add Staff', icon: 'badge', onClick: () => setModal('staff') },
-    { id: 'announce', label: 'Broadcast', icon: 'campaign', onClick: () => setTab('broadcast') },
+    { id: 'announce', label: 'Messaging', icon: 'chat_bubble_outline', onClick: () => setTab('broadcast') },
   ];
 
   const mySchoolItems: Array<{ id: AdminTab; label: string; badge?: string; count?: number }> = [
@@ -1778,7 +1793,7 @@ export default function AdminPortalPage() {
               <div>
                 <div className="text-xs font-semibold text-gemini-muted">Teachers &amp; Staff</div>
                 <div className="mt-1.5 font-mono text-3xl font-bold text-gemini-text">
-                  {localStaff.length}
+                  {staffList.length}
                 </div>
               </div>
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
@@ -3105,15 +3120,23 @@ export default function AdminPortalPage() {
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <span
-                      className={`rounded-full px-3 py-1 text-xs ${
-                        st.has_password
-                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                          : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                      }`}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingStaff({
+                          id: st.id,
+                          full_name: st.full_name,
+                          email: st.email ?? '',
+                          phone: st.phone ?? '',
+                          role: (st.role as 'TEACHER' | 'STAFF' | 'BRANCH_ADMIN' | 'ACCOUNTANT') || 'TEACHER',
+                          assigned_room_ids: st.assigned_rooms.map((r) => r.id),
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-full border border-gemini-border bg-gemini-surface px-3 py-1.5 text-xs font-medium hover:bg-gemini-hover"
                     >
-                      {st.has_password ? 'Password Set' : 'No Password'}
-                    </span>
+                      <Icon name="edit" size={14} />
+                      <span>Edit</span>
+                    </button>
                     <button
                       type="button"
                       onClick={async () => {
@@ -3156,42 +3179,42 @@ export default function AdminPortalPage() {
             <div>
               <h1 className="google-sans-flex text-2xl font-normal">Messaging</h1>
               <p className="text-xs text-gemini-muted">
-                Admin parent chats are separate from Teacher / Staff chats.
+                Chat directly with Parents or Teachers &amp; Staff.
               </p>
             </div>
             <div className="flex gap-1.5 rounded-full bg-gemini-surface p-1">
               <button
                 type="button"
-                onClick={() => setAdminMsgTab('chats')}
+                onClick={() => setAdminMsgTab('parent')}
                 className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
-                  adminMsgTab === 'chats'
+                  adminMsgTab === 'parent'
                     ? 'bg-gemini-pill text-gemini-pillText shadow-sm'
                     : 'text-gemini-muted hover:text-gemini-text'
                 }`}
               >
-                Parent Chats
+                Parent
               </button>
               <button
                 type="button"
-                onClick={() => setAdminMsgTab('broadcast')}
+                onClick={() => setAdminMsgTab('staff')}
                 className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
-                  adminMsgTab === 'broadcast'
+                  adminMsgTab === 'staff'
                     ? 'bg-gemini-pill text-gemini-pillText shadow-sm'
                     : 'text-gemini-muted hover:text-gemini-text'
                 }`}
               >
-                Broadcast
+                Teacher &amp; Staff
               </button>
             </div>
           </div>
 
-          {adminMsgTab === 'chats' ? (
-            <div className="flex h-[calc(100vh-14rem)] min-h-[460px] overflow-hidden rounded-3xl border border-gemini-border">
-              <StaffChatInbox mode="ADMIN" searchQuery={search} />
-            </div>
-          ) : (
-            <BroadcastComposer roleScope="ADMIN" onSent={(msg) => notify(msg)} />
-          )}
+          <div className="flex h-[calc(100vh-14rem)] min-h-[460px] overflow-hidden rounded-3xl border border-gemini-border">
+            <StaffChatInbox
+              mode="ADMIN"
+              channel={adminMsgTab === 'parent' ? 'PARENT' : 'STAFF'}
+              searchQuery={search}
+            />
+          </div>
         </div>
       )}
 
@@ -4246,7 +4269,7 @@ export default function AdminPortalPage() {
             {[
               { name: 'Student Roster & Class Placement', count: `${studentsList.length} rows` },
               { name: 'Tuition & Invoice Summary', count: `${invoices.length} rows` },
-              { name: 'Staff Attendance & Credentials', count: `${localStaff.length} rows` },
+              { name: 'Staff Attendance & Credentials', count: `${staffList.length} rows` },
               { name: 'Admissions Pipeline', count: `${inquiries.length} rows` },
             ].map((rep) => (
               <div
@@ -4984,6 +5007,150 @@ export default function AdminPortalPage() {
           </form>
         </div>
       )}
+      {/* Modal: Edit Teacher / Staff */}
+      {editingStaff && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setSavingStaffEdit(true);
+              try {
+                await apiFetch(`/staff/${editingStaff.id}`, {
+                  method: 'PATCH',
+                  roleOverride: 'BRANCH_ADMIN',
+                  body: JSON.stringify({
+                    full_name: editingStaff.full_name.trim(),
+                    ...(editingStaff.email.trim() ? { email: editingStaff.email.trim() } : {}),
+                    phone: editingStaff.phone.trim() || null,
+                    role: editingStaff.role,
+                    assigned_room_ids: editingStaff.assigned_room_ids,
+                  }),
+                });
+                await staffQuery.refetch();
+                setEditingStaff(null);
+                notify('Teacher / Staff details updated.');
+              } catch (err) {
+                notify(err instanceof Error ? err.message : 'Could not update staff details.');
+              } finally {
+                setSavingStaffEdit(false);
+              }
+            }}
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-4xl bg-gemini-elevated p-6 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-medium">Edit Teacher / Staff</h3>
+              <button
+                type="button"
+                onClick={() => setEditingStaff(null)}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-gemini-surface"
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="mb-1 block text-xs text-gemini-muted">Full Name</label>
+                <input
+                  required
+                  value={editingStaff.full_name}
+                  onChange={(e) => setEditingStaff({ ...editingStaff, full_name: e.target.value })}
+                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-gemini-muted">Email</label>
+                <input
+                  required
+                  type="email"
+                  value={editingStaff.email}
+                  onChange={(e) => setEditingStaff({ ...editingStaff, email: e.target.value })}
+                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-gemini-muted">Phone</label>
+                <input
+                  value={editingStaff.phone}
+                  onChange={(e) => setEditingStaff({ ...editingStaff, phone: e.target.value })}
+                  placeholder="Optional"
+                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-gemini-muted">Role</label>
+                <select
+                  value={editingStaff.role}
+                  onChange={(e) =>
+                    setEditingStaff({
+                      ...editingStaff,
+                      role: e.target.value as typeof editingStaff.role,
+                    })
+                  }
+                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
+                >
+                  <option value="TEACHER">Teacher</option>
+                  <option value="STAFF">Staff</option>
+                  <option value="BRANCH_ADMIN">Branch Admin</option>
+                  <option value="ACCOUNTANT">Accountant</option>
+                </select>
+              </div>
+              {roomsList.length > 0 && (
+                <div className="rounded-2xl border border-gemini-border bg-gemini-surfaceAlt p-3">
+                  <div className="mb-1.5 text-xs font-medium text-gemini-muted">
+                    Assigned Classes (leave empty for all)
+                  </div>
+                  <div className="max-h-32 space-y-1 overflow-y-auto">
+                    {roomsList.map((r) => {
+                      const checked = editingStaff.assigned_room_ids.includes(r.id);
+                      return (
+                        <label key={r.id} className="flex cursor-pointer items-center gap-2 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setEditingStaff((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      assigned_room_ids: checked
+                                        ? prev.assigned_room_ids.filter((id) => id !== r.id)
+                                        : [...prev.assigned_room_ids, r.id],
+                                    }
+                                  : prev,
+                              )
+                            }
+                          />
+                          <span>
+                            {r.name}
+                            {r.class_code ? ` (${r.class_code})` : ''}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingStaff(null)}
+                className="flex-1 rounded-full bg-gemini-surface py-2.5 text-sm font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingStaffEdit}
+                className="flex-1 rounded-full bg-gemini-pill py-2.5 text-sm font-medium text-gemini-pillText disabled:opacity-50"
+              >
+                {savingStaffEdit ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* School Icon & Signature Fit Editor Modal */}
       {iconEditorSrc && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">

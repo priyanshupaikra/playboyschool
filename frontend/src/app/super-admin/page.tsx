@@ -1,12 +1,24 @@
 'use client';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import React, { useState } from 'react';
-import { BroadcastComposer } from '../../components/BroadcastComposer';
 import { Icon } from '../../components/Icon';
 import { NotebookShell } from '../../components/NotebookShell';
 import { apiFetch, getSession, PortalRole, setSession } from '../../lib/api';
+
+const BroadcastComposer = dynamic(
+  () => import('../../components/BroadcastComposer').then((m) => m.BroadcastComposer),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-6 text-xs text-gemini-muted">
+        Loading broadcast composer...
+      </div>
+    ),
+  },
+);
 
 type SuperTab = 'overview' | 'schools' | 'broadcast' | 'audit' | 'profile';
 type SuperModal = null | 'onboard' | 'branch' | 'user';
@@ -149,12 +161,14 @@ export default function SuperAdminPage() {
   const usersQuery = useQuery({
     queryKey: ['super-admin-users'],
     queryFn: () => apiFetch<{ users: UserItem[] }>('/super-admin/users', { roleOverride: 'HQ_SUPER_ADMIN' }),
+    enabled: false,
     retry: false,
   });
 
   const auditQuery = useQuery({
     queryKey: ['super-admin-audit'],
     queryFn: () => apiFetch<{ logs: AuditItem[] }>('/super-admin/audit', { roleOverride: 'HQ_SUPER_ADMIN' }),
+    enabled: tab === 'audit',
     retry: false,
   });
 

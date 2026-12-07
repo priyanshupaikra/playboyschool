@@ -216,6 +216,76 @@ export class WorkforceService {
     });
   }
 
+  async updateStaff(
+    ctx: TenantContext,
+    staffProfileId: string,
+    input: {
+      full_name?: string;
+      email?: string;
+      phone?: string | null;
+      role?: 'BRANCH_ADMIN' | 'TEACHER' | 'STAFF' | 'ACCOUNTANT';
+      assigned_room_ids?: string[];
+    },
+  ) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const profile = await tx.staffProfile.findFirst({
+        where: { id: staffProfileId, organizationId: ctx.orgId },
+        include: { user: true },
+      });
+      if (!profile) {
+        throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Staff member not found.');
+      }
+
+      if (input.email && input.email !== profile.user.email) {
+        const conflict = await tx.user.findUnique({ where: { email: input.email } });
+        if (conflict && conflict.id !== profile.userId) {
+          throw new ApiException(
+            HttpStatus.CONFLICT,
+            'VALIDATION_ERROR',
+            'Another user already uses that email.',
+          );
+        }
+      }
+
+      await tx.user.update({
+        where: { id: profile.userId },
+        data: {
+          ...(input.full_name !== undefined ? { fullName: input.full_name } : {}),
+          ...(input.email !== undefined ? { email: input.email } : {}),
+          ...(input.phone !== undefined ? { phone: input.phone } : {}),
+        },
+      });
+
+      const membership = await tx.membership.findFirst({
+        where: {
+          userId: profile.userId,
+          organizationId: ctx.orgId,
+          branchId: profile.branchId,
+        },
+      });
+      if (membership && (input.role !== undefined || input.assigned_room_ids !== undefined)) {
+        await tx.membership.update({
+          where: { id: membership.id },
+          data: {
+            ...(input.role !== undefined ? { role: input.role as Role } : {}),
+            ...(input.assigned_room_ids !== undefined
+              ? { assignedRoomIds: input.assigned_room_ids }
+              : {}),
+          },
+        });
+      }
+
+      await this.audit.logTx(tx, ctx, {
+        entityType: 'staff_profile',
+        entityId: profile.id,
+        action: 'STAFF_UPDATED',
+        afterState: input as Prisma.InputJsonValue,
+      });
+
+      return { id: profile.id, updated: true };
+    });
+  }
+
   async addCredential(
     ctx: TenantContext,
     staffId: string,

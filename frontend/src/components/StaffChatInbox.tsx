@@ -7,6 +7,7 @@ import { Icon } from './Icon';
 
 interface StaffChatInboxProps {
   mode: 'ADMIN' | 'TEACHER';
+  channel?: 'ALL' | 'PARENT' | 'STAFF';
   searchQuery?: string;
 }
 
@@ -23,7 +24,7 @@ function parseChatBody(body: string): { photoUrl: string | null; text: string } 
   return { photoUrl: null, text: body };
 }
 
-export function StaffChatInbox({ mode, searchQuery = '' }: StaffChatInboxProps) {
+export function StaffChatInbox({ mode, channel = 'ALL', searchQuery = '' }: StaffChatInboxProps) {
   const roleOverride: PortalRole = mode === 'ADMIN' ? 'BRANCH_ADMIN' : 'TEACHER';
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
@@ -38,8 +39,12 @@ export function StaffChatInbox({ mode, searchQuery = '' }: StaffChatInboxProps) 
         threads: Array<{
           id: string;
           kind: 'ADMIN' | 'TEACHER' | 'STAFF';
+          recipient_type?: 'PARENT' | 'STAFF' | 'ADMIN';
           student_name?: string | null;
           room_name?: string | null;
+          guardian_names?: string | null;
+          last_message_at?: string;
+          unread_count?: number;
           messages?: Array<{ body: string; createdAt: string }>;
         }>;
       }>('/messages/threads', { roleOverride }),
@@ -47,16 +52,34 @@ export function StaffChatInbox({ mode, searchQuery = '' }: StaffChatInboxProps) 
     retry: false,
   });
 
-  const allThreads = threadsQuery.data?.threads ?? [];
+  const rawThreads = threadsQuery.data?.threads ?? [];
+  const channelThreads =
+    channel === 'ALL'
+      ? rawThreads
+      : rawThreads.filter((t) =>
+          channel === 'STAFF'
+            ? t.recipient_type === 'STAFF'
+            : (t.recipient_type ?? 'PARENT') === 'PARENT',
+        );
+  const allThreads = [...channelThreads].sort((a, b) => {
+    const aTime = new Date(a.last_message_at || a.messages?.[0]?.createdAt || 0).getTime();
+    const bTime = new Date(b.last_message_at || b.messages?.[0]?.createdAt || 0).getTime();
+    return bTime - aTime;
+  });
   const q = searchQuery.trim().toLowerCase();
   const threads = q
     ? allThreads.filter(
         (t) =>
           (t.student_name ?? '').toLowerCase().includes(q) ||
           (t.room_name ?? '').toLowerCase().includes(q) ||
+          (t.guardian_names ?? '').toLowerCase().includes(q) ||
           (t.messages?.[0]?.body ?? '').toLowerCase().includes(q),
       )
     : allThreads;
+
+  useEffect(() => {
+    setSelectedThreadId(null);
+  }, [channel]);
 
   useEffect(() => {
     if (!selectedThreadId && threads.length > 0) {
@@ -123,7 +146,13 @@ export function StaffChatInbox({ mode, searchQuery = '' }: StaffChatInboxProps) 
       <div className="flex w-full shrink-0 flex-col border-b border-gemini-border bg-gemini-surfaceAlt sm:w-72 sm:border-b-0 sm:border-r">
         <div className="flex h-16 shrink-0 items-center border-b border-gemini-border px-4">
           <h2 className="google-sans-flex text-lg font-bold text-gemini-text">
-            {mode === 'ADMIN' ? 'Admin Chats' : 'Chats'}
+            {mode === 'ADMIN'
+              ? channel === 'STAFF'
+                ? 'Teacher & Staff'
+                : channel === 'PARENT'
+                  ? 'Parent Chats'
+                  : 'Admin Chats'
+              : 'Chats'}
           </h2>
           <button
             type="button"
@@ -148,7 +177,11 @@ export function StaffChatInbox({ mode, searchQuery = '' }: StaffChatInboxProps) 
             <div className="p-4 text-center text-xs text-gemini-muted">
               {q
                 ? `No chats matching "${searchQuery}".`
-                : `No ${mode === 'ADMIN' ? 'Admin' : 'Teacher / Staff'} parent chats yet.`}
+                : mode === 'ADMIN'
+                  ? channel === 'STAFF'
+                    ? 'No teachers or staff found.'
+                    : 'No parent chats yet.'
+                  : 'No Teacher / Staff chats yet.'}
             </div>
           ) : (
             threads.map((t) => {
@@ -171,7 +204,16 @@ export function StaffChatInbox({ mode, searchQuery = '' }: StaffChatInboxProps) 
                         : 'bg-purple-500/15 text-purple-600 dark:text-purple-300'
                     }`}
                   >
-                    <Icon name="family_restroom" size={20} />
+                    <Icon
+                      name={
+                        t.recipient_type === 'STAFF'
+                          ? 'badge'
+                          : t.recipient_type === 'ADMIN'
+                            ? 'admin_panel_settings'
+                            : 'family_restroom'
+                      }
+                      size={20}
+                    />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-1">
@@ -184,13 +226,26 @@ export function StaffChatInbox({ mode, searchQuery = '' }: StaffChatInboxProps) 
                         </span>
                       )}
                     </div>
-                    <p className={`truncate text-xs ${isSelected ? 'text-white/80' : 'text-gemini-muted'}`}>
-                      {t.messages?.[0]?.body
-                        ? t.messages[0].body.startsWith('[PHOTO:')
-                          ? '📷 Photo'
-                          : t.messages[0].body
-                        : 'No messages yet'}
-                    </p>
+                    <div className="flex items-center justify-between gap-1">
+                      <p className={`truncate text-xs ${isSelected ? 'text-white/80' : 'text-gemini-muted'}`}>
+                        {t.messages?.[0]?.body
+                          ? t.messages[0].body.startsWith('[PHOTO:')
+                            ? '📷 Photo'
+                            : t.messages[0].body
+                          : 'No messages yet'}
+                      </p>
+                      {(t.unread_count ?? 0) > 0 && (
+                        <span
+                          className={`ml-1.5 flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full px-1.5 font-mono text-[10px] font-bold ${
+                            isSelected
+                              ? 'bg-white text-gemini-primary'
+                              : 'bg-emerald-500 text-white'
+                          }`}
+                        >
+                          {t.unread_count}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </button>
               );
@@ -206,7 +261,16 @@ export function StaffChatInbox({ mode, searchQuery = '' }: StaffChatInboxProps) 
             <div className="flex h-16 shrink-0 items-center justify-between border-b border-gemini-border bg-gemini-elevated px-5">
               <div className="flex items-center gap-3">
                 <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gemini-surface text-gemini-primary">
-                  <Icon name="family_restroom" size={20} />
+                  <Icon
+                    name={
+                      activeThread.recipient_type === 'STAFF'
+                        ? 'badge'
+                        : activeThread.recipient_type === 'ADMIN'
+                          ? 'admin_panel_settings'
+                          : 'family_restroom'
+                    }
+                    size={20}
+                  />
                 </div>
                 <div>
                   <div className="text-sm font-bold text-gemini-text">
@@ -214,7 +278,13 @@ export function StaffChatInbox({ mode, searchQuery = '' }: StaffChatInboxProps) 
                     {activeThread.room_name ? ` · ${activeThread.room_name}` : ''}
                   </div>
                   <div className="text-[11px] text-emerald-600 dark:text-emerald-400">
-                    {mode === 'ADMIN' ? 'Admin ↔ Both Parents' : 'Teacher / Staff ↔ Both Parents'}
+                    {activeThread.recipient_type === 'STAFF'
+                      ? 'Admin ↔ Teacher / Staff'
+                      : activeThread.recipient_type === 'ADMIN'
+                        ? 'School Admin ↔ Teacher / Staff'
+                        : mode === 'ADMIN'
+                          ? 'Admin ↔ Both Parents'
+                          : 'Teacher / Staff ↔ Both Parents'}
                   </div>
                 </div>
               </div>
@@ -276,6 +346,7 @@ export function StaffChatInbox({ mode, searchQuery = '' }: StaffChatInboxProps) 
                           <>
                             {parsed.photoUrl && (
                               <img
+                                loading="lazy"
                                 src={parsed.photoUrl}
                                 alt="Shared photo"
                                 className="mb-1.5 max-h-56 w-full rounded-xl object-cover"
