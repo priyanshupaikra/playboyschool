@@ -4,6 +4,7 @@ const StaffItemSchema = z.object({
   full_name: z.string().min(1),
   email: z.string().email().optional(),
   phone: z.string().min(6).optional(),
+  password: z.string().min(6).optional(),
   role: z.enum(['BRANCH_ADMIN', 'TEACHER', 'STAFF', 'ACCOUNTANT']).default('TEACHER'),
   is_qualified: z.boolean().default(true),
   assigned_room_ids: z.array(z.string().uuid()).default([]),

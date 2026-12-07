@@ -1,6 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma, Role } from '@prisma/client';
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { AuditService } from '../../common/audit/audit.service';
 import { ApiException } from '../../common/errors/api-error';
 import { TenantContext } from '../../common/middleware/tenant-context.middleware';
@@ -24,11 +24,46 @@ export class WorkforceService {
           ...(ctx.branchId ? { branchId: ctx.branchId } : {}),
         },
         include: {
-          user: { select: { id: true, fullName: true, email: true, phone: true } },
+          user: { select: { id: true, fullName: true, email: true, phone: true, passwordHash: true } },
           credentials: true,
         },
       });
-      return { staff };
+      const userIds = staff.map((s) => s.userId);
+      const memberships = userIds.length
+        ? await tx.membership.findMany({
+            where: {
+              organizationId: ctx.orgId,
+              userId: { in: userIds },
+            },
+          })
+        : [];
+      const rooms = await tx.room.findMany({
+        where: { organizationId: ctx.orgId },
+        select: { id: true, name: true, classCode: true },
+      });
+      const roomMap = new Map(rooms.map((r) => [r.id, r]));
+      const memByUser = new Map(memberships.map((m) => [m.userId, m]));
+
+      return {
+        staff: staff.map((s) => {
+          const mem = memByUser.get(s.userId);
+          const assignedRooms = (mem?.assignedRoomIds ?? [])
+            .map((rid) => roomMap.get(rid))
+            .filter(Boolean);
+          return {
+            id: s.id,
+            user_id: s.userId,
+            full_name: s.user.fullName,
+            email: s.user.email,
+            phone: s.user.phone,
+            role: mem?.role ?? 'TEACHER',
+            is_qualified: s.isQualified,
+            has_password: Boolean(s.user.passwordHash),
+            assigned_rooms: assignedRooms,
+            credentials: s.credentials,
+          };
+        }),
+      };
     });
   }
 
@@ -38,6 +73,7 @@ export class WorkforceService {
       full_name: string;
       email?: string;
       phone?: string;
+      password?: string;
       role: 'BRANCH_ADMIN' | 'TEACHER' | 'STAFF' | 'ACCOUNTANT';
       is_qualified: boolean;
       assigned_room_ids: string[];
@@ -60,6 +96,7 @@ export class WorkforceService {
             fullName: item.full_name,
             email: item.email ?? null,
             phone: item.phone ?? null,
+            passwordHash: item.password ? hashSecret(item.password) : null,
             pinHash: item.pin ? hashSecret(item.pin) : null,
           },
         });
@@ -143,6 +180,38 @@ export class WorkforceService {
             alert_level: alert,
           };
         }),
+      };
+    });
+  }
+
+  async generateStaffCredentials(ctx: TenantContext, staffProfileId: string) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const profile = await tx.staffProfile.findFirst({
+        where: { id: staffProfileId, organizationId: ctx.orgId },
+        include: { user: true },
+      });
+      if (!profile) {
+        throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Staff member not found.');
+      }
+
+      const tempPassword = `Xorbay@${randomInt(1000, 9999)}`;
+      await tx.user.update({
+        where: { id: profile.userId },
+        data: { passwordHash: hashSecret(tempPassword) },
+      });
+
+      await this.audit.logTx(tx, ctx, {
+        entityType: 'staff_profile',
+        entityId: profile.id,
+        action: 'STAFF_CREDENTIALS_GENERATED',
+        afterState: { email: profile.user.email },
+      });
+
+      return {
+        staff_id: profile.id,
+        full_name: profile.user.fullName,
+        email: profile.user.email,
+        temporary_password: tempPassword,
       };
     });
   }

@@ -164,7 +164,19 @@ export default function AdminPortalPage() {
   const [inqForm, setInqForm] = useState({ parent_name: '', parent_email: '', student_name: '', sibling_enrolled: false });
   const [chargeForm, setChargeForm] = useState({ student_label: 'Samarth Yadav', description: 'Monthly Tuition', amount_inr: '14500' });
   const [annForm, setAnnForm] = useState({ title: '', body: '', audience_scope: 'BRANCH' as 'BRANCH' | 'ROOM' });
-  const [staffForm, setStaffForm] = useState({ full_name: '', email: '', role: 'TEACHER' as 'TEACHER' | 'STAFF' | 'BRANCH_ADMIN' | 'ACCOUNTANT', pin: '1234' });
+  const [staffForm, setStaffForm] = useState({
+    full_name: '',
+    email: '',
+    password: '',
+    role: 'TEACHER' as 'TEACHER' | 'STAFF' | 'BRANCH_ADMIN' | 'ACCOUNTANT',
+    pin: '1234',
+    assigned_room_ids: [] as string[],
+  });
+  const [generatedStaffCreds, setGeneratedStaffCreds] = useState<{
+    full_name: string;
+    email: string | null;
+    temporary_password: string;
+  } | null>(null);
   const [roomForm, setRoomForm] = useState({
     name: '',
     age_band: '2-3y',
@@ -304,6 +316,27 @@ export default function AdminPortalPage() {
     retry: false,
   });
   const calendarEvents = calendarQuery.data?.events ?? [];
+
+  const staffQuery = useQuery({
+    queryKey: ['admin-staff'],
+    queryFn: () =>
+      apiFetch<{
+        staff: Array<{
+          id: string;
+          user_id: string;
+          full_name: string;
+          email: string | null;
+          phone: string | null;
+          role: string;
+          is_qualified: boolean;
+          has_password: boolean;
+          assigned_rooms: Array<{ id: string; name: string; classCode?: string | null }>;
+        }>;
+      }>('/staff', { roleOverride: 'BRANCH_ADMIN' }),
+    enabled: authorized,
+    retry: false,
+  });
+  const staffList = staffQuery.data?.staff ?? [];
 
   const settingsQuery = useQuery({
     queryKey: ['admin-settings'],
@@ -712,28 +745,27 @@ export default function AdminPortalPage() {
         body: JSON.stringify({
           full_name: staffForm.full_name,
           email: staffForm.email || undefined,
+          ...(staffForm.password.trim() ? { password: staffForm.password.trim() } : {}),
           role: staffForm.role,
           pin: staffForm.pin,
+          assigned_room_ids: staffForm.assigned_room_ids,
         }),
       });
-    } catch {
-      // Demo fallback
+      await staffQuery.refetch();
+      setStaffForm({
+        full_name: '',
+        email: '',
+        password: '',
+        role: 'TEACHER',
+        pin: '1234',
+        assigned_room_ids: [],
+      });
+      setModal(null);
+      setTab('workforce');
+      notify(`Added ${staffForm.full_name}.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not add staff member.');
     }
-    setLocalStaff((prev) => [
-      {
-        id: `st-${Date.now()}`,
-        fullName: staffForm.full_name,
-        role: formatLabel(staffForm.role),
-        status: 'Off Shift',
-        room: 'Unassigned',
-        credentialAlert: 'Valid',
-      },
-      ...prev,
-    ]);
-    setStaffForm({ full_name: '', email: '', role: 'TEACHER', pin: '1234' });
-    setModal(null);
-    setTab('workforce');
-    notify(`Added ${staffForm.full_name}.`);
   };
 
   const selectedStudent = studentsList.find((s) => s.id === selectedStudentId) ?? null;
@@ -959,6 +991,7 @@ export default function AdminPortalPage() {
     { id: 'students', label: 'Students', count: studentsList.length },
     { id: 'parents', label: 'Parents', count: studentsList.reduce((acc, s) => acc + s.parents.length, 0) },
     { id: 'rooms', label: 'Classes', count: roomsList.length },
+    { id: 'workforce', label: 'Teachers & Staff', count: staffList.length },
     { id: 'programs', label: 'Programs', count: roomsList.length },
     { id: 'calendar', label: 'Calendar' },
     { id: 'schedules', label: 'Schedules', badge: 'Plus' },
@@ -970,7 +1003,7 @@ export default function AdminPortalPage() {
     { id: 'broadcast', label: 'Messaging', icon: 'chat_bubble_outline' },
     { id: 'billing', label: 'Fee Collect', icon: 'payments', count: invoices.length },
     { id: 'expenses', label: 'Expenses', icon: 'account_balance_wallet', badge: 'Plus' },
-    { id: 'workforce', label: 'Staff & Payroll', icon: 'badge', badge: 'Plus', count: localStaff.length },
+    { id: 'workforce', label: 'Teachers & Staff', icon: 'badge', count: staffList.length },
     { id: 'learning', label: 'Learning', icon: 'menu_book', badge: 'Plus' },
     { id: 'paperwork', label: 'Paperwork', icon: 'folder_open', badge: 'Plus' },
     { id: 'enrollment', label: 'Enrollment', icon: 'assignment_ind' },
@@ -2987,45 +3020,132 @@ export default function AdminPortalPage() {
 
       {tab === 'workforce' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h1 className="google-sans-flex text-2xl font-normal">Staff</h1>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="google-sans-flex text-2xl font-normal">Teachers &amp; Staff</h1>
+              <p className="text-xs text-gemini-muted">
+                Manage teachers, assign classes, and generate login passwords.
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => setModal('staff')}
               className="inline-flex items-center gap-1.5 rounded-full bg-gemini-pill px-4 py-2 text-sm font-medium text-gemini-pillText"
             >
               <Icon name="person_add" size={18} />
-              <span>Add Staff</span>
+              <span>Add Teacher / Staff</span>
             </button>
           </div>
-          <div className="space-y-2.5">
-            {localStaff.map((st) => (
-              <div
-                key={st.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-4"
-              >
-                <div>
-                  <div className="font-medium">{st.fullName}</div>
-                  <div className="text-xs text-gemini-muted">
-                    {st.role} · {st.room}
-                  </div>
+
+          {generatedStaffCreds && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-emerald-500/40 bg-emerald-500/10 p-4 text-sm">
+              <div>
+                <div className="font-semibold text-emerald-700 dark:text-emerald-300">
+                  Credentials generated for {generatedStaffCreds.full_name}
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="rounded-full bg-gemini-surface px-3 py-1 text-xs">
-                    {st.status}
-                  </span>
-                  <span
-                    className={`rounded-full px-3 py-1 text-xs ${
-                      st.credentialAlert === 'Valid'
-                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                        : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                    }`}
-                  >
-                    {st.credentialAlert}
-                  </span>
+                <div className="mt-0.5 font-mono text-xs">
+                  Email: {generatedStaffCreds.email ?? 'No email'} · Password:{' '}
+                  <span className="font-bold">{generatedStaffCreds.temporary_password}</span>
                 </div>
               </div>
-            ))}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(
+                      `Email: ${generatedStaffCreds.email ?? ''}\nPassword: ${generatedStaffCreds.temporary_password}`,
+                    );
+                    notify('Copied teacher credentials.');
+                  }}
+                  className="rounded-full bg-gemini-elevated px-3 py-1.5 text-xs font-medium"
+                >
+                  Copy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGeneratedStaffCreds(null)}
+                  className="rounded-full px-2 py-1 text-xs text-gemini-muted"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-2.5">
+            {staffList
+              .filter((st) => {
+                const q = search.trim().toLowerCase();
+                return (
+                  !q ||
+                  st.full_name.toLowerCase().includes(q) ||
+                  (st.email ?? '').toLowerCase().includes(q) ||
+                  st.role.toLowerCase().includes(q)
+                );
+              })
+              .map((st) => (
+                <div
+                  key={st.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-4"
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium">{st.full_name}</span>
+                      <span className="rounded-full bg-gemini-pill px-2.5 py-0.5 text-[11px] font-medium text-gemini-pillText">
+                        {formatLabel(st.role)}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-xs text-gemini-muted">
+                      {st.email ?? 'No email'} ·{' '}
+                      {st.assigned_rooms.length > 0
+                        ? st.assigned_rooms
+                            .map((r) => `${r.name}${r.classCode ? ` (${r.classCode})` : ''}`)
+                            .join(', ')
+                        : 'All Classes'}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs ${
+                        st.has_password
+                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                          : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                      }`}
+                    >
+                      {st.has_password ? 'Password Set' : 'No Password'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const res = await apiFetch<{
+                            full_name: string;
+                            email: string | null;
+                            temporary_password: string;
+                          }>(`/staff/${st.id}/generate-credentials`, {
+                            method: 'POST',
+                            roleOverride: 'BRANCH_ADMIN',
+                          });
+                          setGeneratedStaffCreds(res);
+                          await staffQuery.refetch();
+                          notify(`Generated password for ${res.full_name}.`);
+                        } catch (err) {
+                          notify(err instanceof Error ? err.message : 'Could not generate password.');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full border border-gemini-border bg-gemini-surface px-3 py-1.5 text-xs font-medium hover:bg-gemini-hover"
+                    >
+                      <Icon name="key" size={14} />
+                      <span>Generate Password</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            {staffList.length === 0 && (
+              <div className="rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-6 text-center text-xs text-gemini-muted">
+                No teachers or staff added yet. Click &quot;Add Teacher / Staff&quot; to add one.
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -4777,7 +4897,7 @@ export default function AdminPortalPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <form onSubmit={handleAddStaff} className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-4xl bg-gemini-elevated p-6 shadow-xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-medium">Add Staff</h3>
+              <h3 className="text-lg font-medium">Add Teacher / Staff</h3>
               <button type="button" onClick={() => setModal(null)} className="flex h-9 w-9 items-center justify-center rounded-full bg-gemini-surface">
                 <Icon name="close" size={18} />
               </button>
@@ -4791,10 +4911,19 @@ export default function AdminPortalPage() {
                 className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
               />
               <input
+                required
                 type="email"
                 placeholder="Email"
                 value={staffForm.email}
                 onChange={(e) => setStaffForm({ ...staffForm, email: e.target.value })}
+                className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
+              />
+              <input
+                type="text"
+                minLength={6}
+                placeholder="Password (optional, or generate later)"
+                value={staffForm.password}
+                onChange={(e) => setStaffForm({ ...staffForm, password: e.target.value })}
                 className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
               />
               <select
@@ -4809,11 +4938,40 @@ export default function AdminPortalPage() {
               </select>
               <input
                 required
-                placeholder="4-6 digit PIN"
+                placeholder="4-6 digit Kiosk PIN"
                 value={staffForm.pin}
                 onChange={(e) => setStaffForm({ ...staffForm, pin: e.target.value })}
                 className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 font-mono text-sm focus:outline-none"
               />
+              {roomsList.length > 0 && (
+                <div className="rounded-2xl border border-gemini-border bg-gemini-surfaceAlt p-3">
+                  <div className="mb-1.5 text-xs font-medium text-gemini-muted">
+                    Assign Classes (leave empty for all)
+                  </div>
+                  <div className="max-h-28 space-y-1 overflow-y-auto">
+                    {roomsList.map((r) => {
+                      const checked = staffForm.assigned_room_ids.includes(r.id);
+                      return (
+                        <label key={r.id} className="flex cursor-pointer items-center gap-2 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setStaffForm((prev) => ({
+                                ...prev,
+                                assigned_room_ids: checked
+                                  ? prev.assigned_room_ids.filter((id) => id !== r.id)
+                                  : [...prev.assigned_room_ids, r.id],
+                              }))
+                            }
+                          />
+                          <span>{r.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
             <div className="mt-5 flex gap-2">
               <button type="button" onClick={() => setModal(null)} className="flex-1 rounded-full bg-gemini-surface py-2.5 text-sm font-medium">

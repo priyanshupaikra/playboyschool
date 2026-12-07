@@ -74,6 +74,13 @@ export class WorkforceController {
     return this.workforceService.addCredential(ctx, id, body);
   }
 
+  @Post('staff/:id/generate-credentials')
+  @HttpCode(HttpStatus.OK)
+  @Roles('HQ_SUPER_ADMIN', 'BRANCH_ADMIN')
+  generateStaffCredentials(@Tenant() ctx: TenantContext, @Param('id') id: string) {
+    return this.workforceService.generateStaffCredentials(ctx, id);
+  }
+
   @Get('schedules/mine')
   @Roles('TEACHER', 'STAFF', 'BRANCH_ADMIN', 'HQ_SUPER_ADMIN')
   mySchedule(
