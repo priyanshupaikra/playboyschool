@@ -1,13 +1,14 @@
 'use client';
 
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRouter } from 'next/navigation';
 import React, { useState } from 'react';
 import { BroadcastComposer } from '../../components/BroadcastComposer';
 import { Icon } from '../../components/Icon';
 import { NotebookShell } from '../../components/NotebookShell';
-import { apiFetch, getSession, PortalRole } from '../../lib/api';
+import { apiFetch, getSession, PortalRole, setSession } from '../../lib/api';
 
-type SuperTab = 'overview' | 'schools' | 'users' | 'broadcast' | 'audit' | 'profile';
+type SuperTab = 'overview' | 'schools' | 'broadcast' | 'audit' | 'profile';
 type SuperModal = null | 'onboard' | 'branch' | 'user';
 
 function generateAdminPassword(): string {
@@ -78,6 +79,17 @@ interface AuditItem {
 
 export default function SuperAdminPage() {
   const queryClient = useQueryClient();
+  const router = useRouter();
+  const [enteringSchoolId, setEnteringSchoolId] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+
+  const copyClassCode = (code: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    void navigator.clipboard?.writeText(code);
+    setCopiedCode(code);
+    notify('ok', `Copied class code ${code}`);
+    setTimeout(() => setCopiedCode((prev) => (prev === code ? null : prev)), 2000);
+  };
   const [tab, setTab] = useState<SuperTab>('overview');
   const [selectedSchoolId, setSelectedSchoolId] = useState<string | null>(null);
   const [schoolDetailTab, setSchoolDetailTab] = useState<'rooms' | 'students' | 'parents' | 'staff' | 'invoices'>('rooms');
@@ -277,7 +289,7 @@ export default function SuperAdminPage() {
         pin: '',
       });
       refreshAll();
-      setTab('users');
+      setTab('schools');
       notify('ok', 'User created.');
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Could not create user.');
@@ -287,7 +299,6 @@ export default function SuperAdminPage() {
   const navItems: Array<{ id: SuperTab; label: string; icon: string; count?: number }> = [
     { id: 'overview', label: 'Overview', icon: 'dashboard' },
     { id: 'schools', label: 'Play Schools', icon: 'apartment', count: schools.length },
-    { id: 'users', label: 'Users & Roles', icon: 'group', count: users.length },
     { id: 'broadcast', label: 'Broadcast', icon: 'campaign' },
     { id: 'audit', label: 'Activity Log', icon: 'history', count: logs.length },
     { id: 'profile', label: 'Profile', icon: 'account_circle' },
@@ -297,7 +308,7 @@ export default function SuperAdminPage() {
     <NotebookShell
       portalName="Super Admin"
       roleBadge="Super Admin"
-      searchPlaceholder="Search schools or users..."
+      searchPlaceholder="Search schools, students, parents..."
       searchValue={search}
       onSearchChange={setSearch}
       leftTitle="Platform"
@@ -507,6 +518,42 @@ export default function SuperAdminPage() {
                   >
                     + Add Owner / Admin
                   </button>
+                  <button
+                    type="button"
+                    disabled={enteringSchoolId === activeSchool.id}
+                    onClick={async () => {
+                      setEnteringSchoolId(activeSchool.id);
+                      try {
+                        const res = await apiFetch<{
+                          access_token: string;
+                          org_id: string;
+                          branch_id: string;
+                          role: PortalRole;
+                        }>(`/super-admin/schools/${activeSchool.id}/enter`, {
+                          method: 'POST',
+                          roleOverride: 'HQ_SUPER_ADMIN',
+                          body: JSON.stringify({
+                            branch_id: activeSchool.branches[0]?.id,
+                          }),
+                        });
+                        setSession({
+                          token: res.access_token,
+                          orgId: res.org_id,
+                          branchId: res.branch_id,
+                          role: res.role,
+                        });
+                        router.push('/admin');
+                      } catch (err) {
+                        notify('err', err instanceof Error ? err.message : 'Could not enter school admin.');
+                      } finally {
+                        setEnteringSchoolId(null);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-gemini-primary px-4 py-2 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50 dark:text-black"
+                  >
+                    <span>{enteringSchoolId === activeSchool.id ? 'Entering...' : 'Enter Admin'}</span>
+                    <Icon name="arrow_forward" size={16} />
+                  </button>
                 </div>
               </div>
 
@@ -544,14 +591,26 @@ export default function SuperAdminPage() {
               </div>
 
               {schoolDetailTab === 'rooms' && (() => {
-                const allRooms = activeSchool.branches.flatMap((b) => b.rooms);
+                const q = search.trim().toLowerCase();
+                const allRooms = activeSchool.branches
+                  .flatMap((b) => b.rooms)
+                  .filter(
+                    (r) =>
+                      !q ||
+                      r.name.toLowerCase().includes(q) ||
+                      (r.class_code ?? '').toLowerCase().includes(q),
+                  );
                 const activeRoom = selectedSuperRoomId
-                  ? allRooms.find((r) => r.id === selectedSuperRoomId) ?? null
+                  ? activeSchool.branches.flatMap((b) => b.rooms).find((r) => r.id === selectedSuperRoomId) ?? null
                   : null;
 
                 if (activeRoom) {
                   const roomStudents = (sData?.students ?? []).filter(
-                    (st) => st.room === activeRoom.name,
+                    (st) =>
+                      st.room === activeRoom.name &&
+                      (!q ||
+                        st.name.toLowerCase().includes(q) ||
+                        (st.student_code ?? '').toLowerCase().includes(q)),
                   );
                   return (
                     <div className="space-y-4">
@@ -570,9 +629,15 @@ export default function SuperAdminPage() {
                             <div className="flex items-center gap-2">
                               <h2 className="text-lg font-medium">{activeRoom.name}</h2>
                               {activeRoom.class_code && (
-                                <span className="rounded-full bg-gemini-surface px-2.5 py-0.5 font-mono text-xs text-gemini-primary">
-                                  {activeRoom.class_code}
-                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => copyClassCode(activeRoom.class_code!)}
+                                  title="Click to copy class code"
+                                  className="inline-flex items-center gap-1 rounded-full bg-gemini-surface px-2.5 py-0.5 font-mono text-xs text-gemini-primary transition hover:bg-gemini-hover"
+                                >
+                                  <span>{copiedCode === activeRoom.class_code ? 'Copied!' : activeRoom.class_code}</span>
+                                  <Icon name={copiedCode === activeRoom.class_code ? 'check' : 'content_copy'} size={12} />
+                                </button>
                               )}
                             </div>
                             <p className="text-xs text-gemini-muted">
@@ -630,9 +695,15 @@ export default function SuperAdminPage() {
                           <div className="flex items-center justify-between">
                             <span className="font-medium">{r.name}</span>
                             {r.class_code && (
-                              <span className="rounded-full bg-gemini-surface px-2.5 py-0.5 font-mono text-xs text-gemini-primary">
-                                {r.class_code}
-                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => copyClassCode(r.class_code!, e)}
+                                title="Click to copy class code"
+                                className="inline-flex items-center gap-1 rounded-full bg-gemini-surface px-2.5 py-0.5 font-mono text-xs text-gemini-primary transition hover:bg-gemini-hover"
+                              >
+                                <span>{copiedCode === r.class_code ? 'Copied!' : r.class_code}</span>
+                                <Icon name={copiedCode === r.class_code ? 'check' : 'content_copy'} size={12} />
+                              </button>
                             )}
                           </div>
                           <div className="mt-1 flex items-center justify-between text-xs text-gemini-muted">
@@ -653,7 +724,16 @@ export default function SuperAdminPage() {
                 );
               })()}
 
-              {schoolDetailTab === 'students' && (
+              {schoolDetailTab === 'students' && (() => {
+                const q = search.trim().toLowerCase();
+                const filteredStudents = (sData?.students ?? []).filter(
+                  (st) =>
+                    !q ||
+                    st.name.toLowerCase().includes(q) ||
+                    (st.student_code ?? '').toLowerCase().includes(q) ||
+                    st.room.toLowerCase().includes(q),
+                );
+                return (
                 <div className="overflow-hidden rounded-3xl border border-gemini-border bg-gemini-surfaceAlt">
                   <table className="w-full text-left text-sm">
                     <thead className="border-b border-gemini-border bg-gemini-surface text-xs text-gemini-muted">
@@ -665,7 +745,7 @@ export default function SuperAdminPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gemini-border">
-                      {(sData?.students ?? []).map((st) => (
+                      {filteredStudents.map((st) => (
                         <tr key={st.id}>
                           <td className="px-4 py-3 font-medium">{st.name}</td>
                           <td className="px-4 py-3 font-mono text-xs text-gemini-primary">{st.student_code ?? '—'}</td>
@@ -673,19 +753,33 @@ export default function SuperAdminPage() {
                           <td className="px-4 py-3 font-mono text-xs">{st.parent_count}</td>
                         </tr>
                       ))}
-                      {(sData?.students ?? []).length === 0 && (
+                      {filteredStudents.length === 0 && (
                         <tr>
                           <td colSpan={4} className="px-4 py-6 text-center text-xs text-gemini-muted">
-                            No students enrolled in {activeSchool.name} yet.
+                            {q
+                              ? `No students matching "${search}" in ${activeSchool.name}.`
+                              : `No students enrolled in ${activeSchool.name} yet.`}
                           </td>
                         </tr>
                       )}
                     </tbody>
                   </table>
                 </div>
-              )}
+                );
+              })()}
 
-              {schoolDetailTab === 'parents' && (
+              {schoolDetailTab === 'parents' && (() => {
+                const q = search.trim().toLowerCase();
+                const filteredParents = (sData?.parents ?? []).filter(
+                  (p) =>
+                    !q ||
+                    p.name.toLowerCase().includes(q) ||
+                    p.student.toLowerCase().includes(q) ||
+                    (p.email ?? '').toLowerCase().includes(q) ||
+                    (p.phone ?? '').toLowerCase().includes(q) ||
+                    p.relation.toLowerCase().includes(q),
+                );
+                return (
                 <div className="overflow-hidden rounded-3xl border border-gemini-border bg-gemini-surfaceAlt">
                   <table className="w-full text-left text-sm">
                     <thead className="border-b border-gemini-border bg-gemini-surface text-xs text-gemini-muted">
@@ -696,7 +790,7 @@ export default function SuperAdminPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gemini-border">
-                      {(sData?.parents ?? []).map((p) => (
+                      {filteredParents.map((p) => (
                         <tr key={p.id}>
                           <td className="px-4 py-3">
                             <div className="font-medium">{p.name}</div>
@@ -709,21 +803,32 @@ export default function SuperAdminPage() {
                           </td>
                         </tr>
                       ))}
-                      {(sData?.parents ?? []).length === 0 && (
+                      {filteredParents.length === 0 && (
                         <tr>
                           <td colSpan={3} className="px-4 py-6 text-center text-xs text-gemini-muted">
-                            No parents linked in {activeSchool.name} yet.
+                            {q
+                              ? `No parents matching "${search}" in ${activeSchool.name}.`
+                              : `No parents linked in ${activeSchool.name} yet.`}
                           </td>
                         </tr>
                       )}
                     </tbody>
                   </table>
                 </div>
-              )}
+                );
+              })()}
 
-              {schoolDetailTab === 'staff' && (
+              {schoolDetailTab === 'staff' && (() => {
+                const q = search.trim().toLowerCase();
+                const filteredStaff = (sData?.staff ?? []).filter(
+                  (st) =>
+                    !q ||
+                    st.name.toLowerCase().includes(q) ||
+                    (st.email ?? '').toLowerCase().includes(q),
+                );
+                return (
                 <div className="grid gap-3 sm:grid-cols-2">
-                  {(sData?.staff ?? []).map((st) => (
+                  {filteredStaff.map((st) => (
                     <div key={st.id} className="rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-4">
                       <div className="font-medium">{st.name}</div>
                       <div className="text-xs text-gemini-muted">{st.email ?? 'No email'}</div>
@@ -732,17 +837,28 @@ export default function SuperAdminPage() {
                       </div>
                     </div>
                   ))}
-                  {(sData?.staff ?? []).length === 0 && (
+                  {filteredStaff.length === 0 && (
                     <div className="rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-6 text-xs text-gemini-muted">
-                      No staff members recorded for {activeSchool.name} yet.
+                      {q
+                        ? `No staff matching "${search}" in ${activeSchool.name}.`
+                        : `No staff members recorded for ${activeSchool.name} yet.`}
                     </div>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
-              {schoolDetailTab === 'invoices' && (
+              {schoolDetailTab === 'invoices' && (() => {
+                const q = search.trim().toLowerCase();
+                const filteredInvoices = (sData?.invoices ?? []).filter(
+                  (inv) =>
+                    !q ||
+                    inv.student.toLowerCase().includes(q) ||
+                    inv.status.toLowerCase().includes(q),
+                );
+                return (
                 <div className="space-y-2">
-                  {(sData?.invoices ?? []).map((inv) => (
+                  {filteredInvoices.map((inv) => (
                     <div key={inv.id} className="flex items-center justify-between rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-4 text-sm">
                       <div>
                         <div className="font-medium">{inv.student}</div>
@@ -754,13 +870,16 @@ export default function SuperAdminPage() {
                       </div>
                     </div>
                   ))}
-                  {(sData?.invoices ?? []).length === 0 && (
+                  {filteredInvoices.length === 0 && (
                     <div className="rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-6 text-xs text-gemini-muted">
-                      No invoices recorded for {activeSchool.name} yet.
+                      {q
+                        ? `No invoices matching "${search}" in ${activeSchool.name}.`
+                        : `No invoices recorded for ${activeSchool.name} yet.`}
                     </div>
                   )}
                 </div>
-              )}
+                );
+              })()}
             </div>
           );
         }
@@ -812,54 +931,6 @@ export default function SuperAdminPage() {
         </div>
         );
       })()}
-
-      {tab === 'users' && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h1 className="google-sans-flex text-2xl font-normal">All Users</h1>
-            <button
-              type="button"
-              onClick={() => {
-                setUserForm((f) => ({ ...f, organization_id: schools[0]?.id ?? '' }));
-                setModal('user');
-              }}
-              className="inline-flex items-center gap-1.5 rounded-full bg-gemini-pill px-4 py-2 text-sm font-medium text-gemini-pillText"
-            >
-              <Icon name="person_add" size={18} />
-              <span>Create User</span>
-            </button>
-          </div>
-          <div className="space-y-2.5">
-            {users
-              .filter(
-                (u) =>
-                  u.full_name.toLowerCase().includes(search.toLowerCase()) ||
-                  (u.email ?? '').toLowerCase().includes(search.toLowerCase()),
-              )
-              .map((u) => (
-                <div
-                  key={u.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-4"
-                >
-                  <div>
-                    <div className="font-medium">{u.full_name}</div>
-                    <div className="text-xs text-gemini-muted">{u.email ?? 'No email'}</div>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {u.memberships.map((m, idx) => (
-                      <span
-                        key={idx}
-                        className="rounded-full bg-gemini-surface px-3 py-1 text-xs"
-                      >
-                        {m.role.replace(/_/g, ' ')} · {m.organization}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ))}
-          </div>
-        </div>
-      )}
 
       {tab === 'broadcast' && (
         <BroadcastComposer roleScope="SUPER_ADMIN" onSent={(msg) => notify('ok', msg)} />

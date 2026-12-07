@@ -13,7 +13,8 @@ import { AuditService } from '../../common/audit/audit.service';
 import { ApiException } from '../../common/errors/api-error';
 import { TenantContext } from '../../common/middleware/tenant-context.middleware';
 import { RedisService } from '../../common/redis/redis.service';
-import { createSignedMediaUrl, hashSecret } from '../../common/security/crypto.util';
+import { hashSecret } from '../../common/security/crypto.util';
+import { StorageService } from '../../common/storage/storage.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { BillingService } from '../billing/billing.service';
 import { RealtimeService } from '../realtime/realtime.module';
@@ -26,6 +27,7 @@ export class FamilyService {
     private readonly redis: RedisService,
     private readonly realtime: RealtimeService,
     private readonly billingService: BillingService,
+    private readonly storage: StorageService,
   ) {}
 
   private async getApprovedGuardianships(
@@ -109,8 +111,8 @@ export class FamilyService {
           ...(cursor ? { createdAt: { lt: new Date(cursor) } } : {}),
           OR: [
             { audienceScope: AudienceScope.BRANCH },
-            { studentId: { in: studentIds.length ? studentIds : ['00000000-0000-0000-0000-000000000000'] } },
-            { roomId: { in: roomIds.length ? roomIds : ['00000000-0000-0000-0000-000000000000'] } },
+            { audienceScope: AudienceScope.STUDENT, studentId: { in: studentIds.length ? studentIds : ['00000000-0000-0000-0000-000000000000'] } },
+            { audienceScope: AudienceScope.ROOM, roomId: { in: roomIds.length ? roomIds : ['00000000-0000-0000-0000-000000000000'] } },
           ],
         },
         orderBy: { createdAt: 'desc' },
@@ -124,13 +126,148 @@ export class FamilyService {
       const mediaAssets = allMediaIds.length
         ? await tx.mediaAsset.findMany({ where: { id: { in: allMediaIds } } })
         : [];
-      const mediaMap = new Map(mediaAssets.map((m) => [m.id, createSignedMediaUrl(m.s3Key, 900)]));
+      const signedEntries = await Promise.all(
+        mediaAssets.map(
+          async (m) =>
+            [m.id, { url: await this.storage.getSignedDownloadUrl(m.s3Key, 900), kind: m.kind }] as const,
+        ),
+      );
+      const mediaMap = new Map(signedEntries);
+
+      const authorIds = Array.from(new Set(sliced.map((i) => i.authorId).filter(Boolean)));
+      const authors = authorIds.length
+        ? await tx.user.findMany({
+            where: { id: { in: authorIds } },
+            select: { id: true, fullName: true },
+          })
+        : [];
+      const authorMap = new Map(authors.map((a) => [a.id, a.fullName]));
+
+      const linkedStudents = studentIds.length
+        ? await tx.student.findMany({
+            where: { id: { in: studentIds } },
+            select: { id: true, firstName: true, lastName: true, createdAt: true },
+          })
+        : [];
+      const studentNameMap = new Map(
+        linkedStudents.map((s) => [s.id, `${s.firstName} ${s.lastName}`.trim()]),
+      );
+
+      const allStudentGuardianships = studentIds.length
+        ? await tx.guardianship.findMany({
+            where: {
+              organizationId: ctx.orgId,
+              studentId: { in: studentIds },
+              approvedByAdmin: true,
+            },
+            include: {
+              guardian: { select: { id: true, fullName: true } },
+            },
+            orderBy: { approvedAt: 'desc' },
+          })
+        : [];
+
+      const assignmentRoomIds = Array.from(new Set(assignments.map((a) => a.roomId)));
+      const feedRoomIds = Array.from(
+        new Set([
+          ...sliced.map((i) => i.roomId).filter((r): r is string => Boolean(r)),
+          ...assignmentRoomIds,
+        ]),
+      );
+      const rooms = feedRoomIds.length
+        ? await tx.room.findMany({
+            where: { id: { in: feedRoomIds } },
+            select: { id: true, name: true },
+          })
+        : [];
+      const roomMap = new Map(rooms.map((r) => [r.id, r.name]));
+      const studentRoomMap = new Map(
+        assignments.map((a) => [a.studentId, roomMap.get(a.roomId) ?? 'Classroom']),
+      );
+
+      // Today's attendance (Check-In / Check-Out) events for linked students
+      const startOfDay = new Date();
+      startOfDay.setHours(0, 0, 0, 0);
+      const attendanceEvents = studentIds.length
+        ? await tx.attendanceEvent.findMany({
+            where: {
+              organizationId: ctx.orgId,
+              studentId: { in: studentIds },
+              occurredAt: { gte: startOfDay },
+            },
+            orderBy: { occurredAt: 'desc' },
+          })
+        : [];
+
+      const onboardingEvents = [
+        ...linkedStudents.map((s) => {
+          const fullName = `${s.firstName} ${s.lastName}`.trim();
+          const roomName = studentRoomMap.get(s.id) ?? 'School';
+          return {
+            id: `onboard-student-${s.id}`,
+            kind: 'STUDENT_ONBOARD' as const,
+            student_id: s.id,
+            student_name: fullName,
+            title: `Welcome ${fullName}!`,
+            detail: `${fullName} onboarded to ${roomName}`,
+            occurred_at: s.createdAt,
+          };
+        }),
+        ...allStudentGuardianships.map((g) => {
+          const studentName = studentNameMap.get(g.studentId) ?? 'Student';
+          const rel = g.relation.charAt(0) + g.relation.slice(1).toLowerCase();
+          const parentName = g.guardian.fullName;
+          return {
+            id: `onboard-guardian-${g.id}`,
+            kind: 'PARENT_JOINED' as const,
+            student_id: g.studentId,
+            student_name: studentName,
+            title: `Welcome ${studentName}'s ${rel}, ${parentName}!`,
+            detail: `${rel} (${parentName}) joined ${studentName}'s family portal`,
+            occurred_at: g.approvedAt ?? new Date(),
+          };
+        }),
+      ];
 
       return {
-        items: sliced.map((i) => ({
-          ...i,
-          signed_media_urls: i.mediaIds.map((id) => mediaMap.get(id)).filter(Boolean),
+        items: sliced.map((i) => {
+          const payload = (i.payload ?? {}) as Record<string, unknown>;
+          const mediaEntries = i.mediaIds.map((id) => mediaMap.get(id)).filter(Boolean) as Array<{
+            url: string;
+            kind: string;
+          }>;
+          const signedUrls = mediaEntries.map((m) => m.url);
+          const firstPhoto = mediaEntries.find((m) => m.kind !== 'VIDEO')?.url ?? null;
+          const firstVideo = mediaEntries.find((m) => m.kind === 'VIDEO')?.url ?? null;
+          const payloadPhoto = typeof payload.photo_url === 'string' ? payload.photo_url : null;
+          const payloadVideo = typeof payload.video_url === 'string' ? payload.video_url : null;
+          const studentName = i.studentId ? studentNameMap.get(i.studentId) ?? null : null;
+          const roomName = i.roomId ? roomMap.get(i.roomId) ?? null : null;
+          const audienceLabel =
+            i.audienceScope === AudienceScope.ROOM || i.audienceScope === AudienceScope.BRANCH
+              ? `All Class${roomName ? ` · ${roomName}` : ''}`
+              : studentName
+                ? `For ${studentName}`
+                : 'Personal';
+          return {
+            ...i,
+            author_name: authorMap.get(i.authorId) ?? 'Class Teacher',
+            student_name: studentName,
+            room_name: roomName,
+            audience_label: audienceLabel,
+            photo_url: firstPhoto || payloadPhoto || null,
+            video_url: firstVideo || payloadVideo || null,
+            signed_media_urls: signedUrls,
+          };
+        }),
+        attendance_events: attendanceEvents.map((ev) => ({
+          id: ev.id,
+          student_id: ev.studentId,
+          student_name: studentNameMap.get(ev.studentId) ?? 'Student',
+          event_type: ev.type,
+          occurred_at: ev.occurredAt,
         })),
+        onboarding_events: onboardingEvents,
         next_cursor: hasMore ? sliced[sliced.length - 1].createdAt.toISOString() : null,
       };
     });
@@ -293,15 +430,17 @@ export class FamilyService {
         ? await tx.mediaAsset.findMany({ where: { id: { in: mediaIds } } })
         : [];
 
-      return {
-        items: assets.map((a) => ({
+      const items = await Promise.all(
+        assets.map(async (a) => ({
           id: a.id,
           kind: a.kind,
           status: a.status,
-          signed_url: createSignedMediaUrl(a.s3Key, 900),
+          signed_url: await this.storage.getSignedDownloadUrl(a.s3Key, 900),
           created_at: a.createdAt,
         })),
-      };
+      );
+
+      return { items };
     });
   }
 
@@ -329,7 +468,7 @@ export class FamilyService {
       }
       return {
         media_id: asset.id,
-        download_url: createSignedMediaUrl(asset.s3Key, 900),
+        download_url: await this.storage.getSignedDownloadUrl(asset.s3Key, 900),
       };
     });
   }
@@ -614,16 +753,65 @@ export class FamilyService {
   async listFamilyThreads(ctx: TenantContext) {
     return this.prisma.withTenantContext(ctx, async (tx) => {
       const links = await this.getApprovedGuardianships(tx, ctx);
-      const threads = await tx.thread.findMany({
+      const studentIds = links.map((l) => l.studentId);
+      if (studentIds.length === 0) {
+        return { threads: [] };
+      }
+
+      const students = await tx.student.findMany({
+        where: { id: { in: studentIds }, organizationId: ctx.orgId },
+        select: { id: true, firstName: true, lastName: true, branchId: true },
+      });
+
+      let threads = await tx.thread.findMany({
         where: {
           organizationId: ctx.orgId,
-          studentId: { in: links.map((l) => l.studentId) },
+          studentId: { in: studentIds },
         },
         include: {
           messages: { where: { deletedAt: null }, orderBy: { createdAt: 'desc' }, take: 1 },
         },
       });
-      return { threads };
+
+      // Ensure each linked student has both an ADMIN thread and a TEACHER thread shared by all guardians
+      for (const st of students) {
+        for (const kind of ['ADMIN', 'TEACHER'] as const) {
+          const exists = threads.some(
+            (t) =>
+              t.studentId === st.id &&
+              (kind === 'ADMIN' ? t.kind === 'ADMIN' : t.kind === 'TEACHER' || t.kind === 'STAFF'),
+          );
+          if (!exists) {
+            await tx.thread.create({
+              data: {
+                organizationId: ctx.orgId,
+                branchId: st.branchId,
+                kind,
+                studentId: st.id,
+              },
+            });
+          }
+        }
+      }
+
+      threads = await tx.thread.findMany({
+        where: {
+          organizationId: ctx.orgId,
+          studentId: { in: studentIds },
+        },
+        include: {
+          messages: { where: { deletedAt: null }, orderBy: { createdAt: 'desc' }, take: 1 },
+        },
+        orderBy: { createdAt: 'asc' },
+      });
+
+      const studentNameMap = new Map(students.map((s) => [s.id, `${s.firstName} ${s.lastName}`.trim()]));
+      return {
+        threads: threads.map((t) => ({
+          ...t,
+          student_name: t.studentId ? studentNameMap.get(t.studentId) ?? null : null,
+        })),
+      };
     });
   }
 
@@ -641,7 +829,67 @@ export class FamilyService {
         where: { threadId, deletedAt: null },
         orderBy: { createdAt: 'asc' },
       });
-      return { messages };
+
+      const senderIds = Array.from(new Set(messages.map((m) => m.senderId)));
+      const senders = senderIds.length
+        ? await tx.user.findMany({
+            where: { id: { in: senderIds } },
+            select: {
+              id: true,
+              fullName: true,
+              memberships: {
+                where: { organizationId: ctx.orgId },
+                select: { role: true },
+                take: 1,
+              },
+            },
+          })
+        : [];
+      const guardianships = senderIds.length
+        ? await tx.guardianship.findMany({
+            where: {
+              studentId: thread.studentId,
+              guardianId: { in: senderIds },
+            },
+            select: { guardianId: true, relation: true },
+          })
+        : [];
+      const relationByUserId = new Map(
+        guardianships.map((g) => [g.guardianId, g.relation]),
+      );
+
+      const formatRoleLabel = (role: string, userId: string) => {
+        const rel = relationByUserId.get(userId);
+        if (rel) {
+          return rel.charAt(0) + rel.slice(1).toLowerCase();
+        }
+        if (role === 'BRANCH_ADMIN' || role === 'HQ_SUPER_ADMIN') return 'Admin';
+        if (role === 'TEACHER') return 'Teacher';
+        if (role === 'STAFF') return 'Staff';
+        return 'Parent';
+      };
+
+      const senderMap = new Map(
+        senders.map((u) => [
+          u.id,
+          {
+            name: u.fullName,
+            role: formatRoleLabel(u.memberships[0]?.role ?? 'PARENT', u.id),
+          },
+        ]),
+      );
+
+      return {
+        messages: messages.map((m) => {
+          const info = senderMap.get(m.senderId);
+          return {
+            ...m,
+            sender_name: info?.name ?? 'User',
+            sender_role: info?.role ?? 'PARENT',
+            is_mine: m.senderId === ctx.userId,
+          };
+        }),
+      };
     });
   }
 

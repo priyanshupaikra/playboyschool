@@ -66,6 +66,7 @@ export class ClassroomController {
   }
 
   @Post('media/upload-url')
+  @Roles('HQ_SUPER_ADMIN', 'BRANCH_ADMIN', 'TEACHER', 'STAFF', 'PARENT')
   @HttpCode(HttpStatus.CREATED)
   createUploadUrl(
     @Tenant() ctx: TenantContext,
@@ -76,6 +77,7 @@ export class ClassroomController {
   }
 
   @Post('media/:id/complete')
+  @Roles('HQ_SUPER_ADMIN', 'BRANCH_ADMIN', 'TEACHER', 'STAFF', 'PARENT')
   @HttpCode(HttpStatus.ACCEPTED)
   completeMedia(@Tenant() ctx: TenantContext, @Param('id') id: string) {
     return this.classroomService.completeMediaUpload(ctx, id);

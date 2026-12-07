@@ -26,6 +26,7 @@ export default function LoginPage() {
   const [mode, setMode] = useState<'ADMIN' | 'TEACHER_STAFF' | 'PARENT'>('TEACHER_STAFF');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -141,6 +142,7 @@ export default function LoginPage() {
         <Icon name={dark ? 'light_mode' : 'dark_mode'} size={20} />
       </button>
 
+      {!otpOpen ? (
       <div className="w-full max-w-md rounded-4xl border border-gemini-border bg-gemini-surfaceAlt p-6 sm:p-8">
         <div className="flex items-center gap-3">
           <span className="flex h-10 w-10 items-center justify-center rounded-full bg-gemini-surface">
@@ -203,15 +205,9 @@ export default function LoginPage() {
           </button>
         </div>
 
-        {error && (
+        {error && !otpOpen && (
           <div className="mt-4 rounded-2xl bg-red-50 px-4 py-2.5 text-xs text-allergy dark:bg-red-950/40">
             {error}
-          </div>
-        )}
-
-        {otpInfo && (
-          <div className="mt-4 rounded-2xl bg-gemini-pill px-4 py-2.5 text-xs text-gemini-pillText">
-            {otpInfo}
           </div>
         )}
 
@@ -230,14 +226,24 @@ export default function LoginPage() {
             onChange={(e) => setEmail(e.target.value)}
             className="w-full rounded-2xl border border-gemini-border bg-gemini-bg px-4 py-3 text-sm focus:border-gemini-primary focus:outline-none"
           />
-          <input
-            type="password"
-            required
-            placeholder="Password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="w-full rounded-2xl border border-gemini-border bg-gemini-bg px-4 py-3 text-sm focus:border-gemini-primary focus:outline-none"
-          />
+          <div className="relative">
+            <input
+              type={showPassword ? 'text' : 'password'}
+              required
+              placeholder="Password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="w-full rounded-2xl border border-gemini-border bg-gemini-bg py-3 pl-4 pr-11 text-sm focus:border-gemini-primary focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-gemini-muted transition hover:text-gemini-text"
+            >
+              <Icon name={showPassword ? 'visibility_off' : 'visibility'} size={18} />
+            </button>
+          </div>
           <button
             type="submit"
             disabled={loading}
@@ -261,7 +267,7 @@ export default function LoginPage() {
               <button
                 type="button"
                 onClick={() => {
-                  setOtpOpen((v) => !v);
+                  setOtpOpen(true);
                   setError(null);
                   setOtpInfo(null);
                 }}
@@ -270,66 +276,117 @@ export default function LoginPage() {
                 <Icon name="sms" size={16} />
                 <span>Continue with OTP</span>
               </button>
-
-              {otpOpen && (
-                <div className="mt-4 rounded-3xl border border-gemini-border bg-gemini-bg p-4">
-                  <div className="text-xs font-medium text-gemini-muted">Login with OTP</div>
-                  {!otpSent ? (
-                    <form onSubmit={handleSendOtp} className="mt-3 space-y-2.5">
-                      <input
-                        type="tel"
-                        required
-                        placeholder="Registered phone (e.g. +919876543210)"
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 font-mono text-sm focus:border-gemini-primary focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        disabled={loading}
-                        className="min-h-[44px] w-full rounded-full bg-gemini-surface text-xs font-medium hover:bg-gemini-hover disabled:opacity-60"
-                      >
-                        {loading ? 'Sending...' : 'Send OTP'}
-                      </button>
-                    </form>
-                  ) : (
-                    <form onSubmit={handleVerifyOtp} className="mt-3 space-y-2.5">
-                      <input
-                        type="text"
-                        required
-                        placeholder="Enter 6-digit OTP"
-                        value={otpCode}
-                        onChange={(e) => setOtpCode(e.target.value)}
-                        className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-center font-mono text-base tracking-widest focus:border-gemini-primary focus:outline-none"
-                      />
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOtpSent(false);
-                            setOtpCode('');
-                            setOtpInfo(null);
-                          }}
-                          className="min-h-[44px] flex-1 rounded-full bg-gemini-surface text-xs font-medium"
-                        >
-                          Change Phone
-                        </button>
-                        <button
-                          type="submit"
-                          disabled={loading}
-                          className="min-h-[44px] flex-1 rounded-full bg-gemini-pill text-xs font-medium text-gemini-pillText disabled:opacity-60"
-                        >
-                          Verify & Sign in
-                        </button>
-                      </div>
-                    </form>
-                  )}
-                </div>
-              )}
             </div>
           </>
         )}
       </div>
+      ) : (
+        /* Standalone Login with OTP Card (no overlap) */
+        <div className="w-full max-w-md rounded-4xl border border-gemini-border bg-gemini-surfaceAlt p-6 sm:p-8">
+          <div className="flex items-center justify-between border-b border-gemini-border pb-4">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gemini-surface text-gemini-primary">
+                <Icon name="sms" size={20} />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-gemini-text">Login with OTP</h2>
+                <p className="text-xs text-gemini-muted">
+                  {otpSent ? 'Enter the 6-digit code sent to your phone' : 'Enter your registered phone number'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setOtpOpen(false);
+                setError(null);
+              }}
+              aria-label="Back to sign in"
+              className="flex h-8 w-8 items-center justify-center rounded-full text-gemini-muted hover:bg-gemini-hover hover:text-gemini-text"
+            >
+              <Icon name="close" size={18} />
+            </button>
+          </div>
+
+          {error && (
+            <div className="mt-4 rounded-2xl bg-red-50 px-4 py-2.5 text-xs text-allergy dark:bg-red-950/40">
+              {error}
+            </div>
+          )}
+
+          {otpInfo && (
+            <div className="mt-4 rounded-2xl bg-gemini-pill px-4 py-2.5 text-xs text-gemini-pillText">
+              {otpInfo}
+            </div>
+          )}
+
+          {!otpSent ? (
+            <form onSubmit={handleSendOtp} className="mt-4 space-y-3">
+              <input
+                type="tel"
+                required
+                autoFocus
+                placeholder="+91 89447XXXXX"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                className="w-full rounded-2xl border border-gemini-border bg-gemini-bg px-4 py-3 font-mono text-sm focus:border-gemini-primary focus:outline-none"
+              />
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOtpOpen(false);
+                    setError(null);
+                  }}
+                  className="min-h-[44px] flex-1 rounded-full border border-gemini-border bg-gemini-bg text-xs font-semibold text-gemini-text hover:bg-gemini-hover"
+                >
+                  Back to Sign in
+                </button>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="min-h-[44px] flex-1 rounded-full bg-gemini-pill text-xs font-semibold text-gemini-pillText transition hover:opacity-90 disabled:opacity-60"
+                >
+                  {loading ? 'Sending...' : 'Send OTP'}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={handleVerifyOtp} className="mt-4 space-y-3">
+              <input
+                type="text"
+                required
+                autoFocus
+                placeholder="Enter 6-digit OTP"
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.target.value)}
+                className="w-full rounded-2xl border border-gemini-border bg-gemini-bg px-4 py-3 text-center font-mono text-base tracking-widest focus:border-gemini-primary focus:outline-none"
+              />
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOtpSent(false);
+                    setOtpCode('');
+                    setOtpInfo(null);
+                    setError(null);
+                  }}
+                  className="min-h-[44px] flex-1 rounded-full border border-gemini-border bg-gemini-bg text-xs font-semibold text-gemini-text hover:bg-gemini-hover"
+                >
+                  Change Phone
+                </button>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="min-h-[44px] flex-1 rounded-full bg-gemini-pill text-xs font-semibold text-gemini-pillText transition hover:opacity-90 disabled:opacity-60"
+                >
+                  {loading ? 'Verifying...' : 'Verify & Sign in'}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -825,4 +825,102 @@ export class AdminService {
       return { status: 'DELETED', id: eventId };
     });
   }
+
+  async getAcademySettings(ctx: TenantContext) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const org = await tx.organization.findUnique({
+        where: { id: ctx.orgId },
+        select: { id: true, name: true, currency: true, timezone: true },
+      });
+      const branch = ctx.branchId
+        ? await tx.branch.findUnique({
+            where: { id: ctx.branchId },
+            select: { id: true, name: true, settings: true },
+          })
+        : await tx.branch.findFirst({
+            where: { organizationId: ctx.orgId },
+            select: { id: true, name: true, settings: true },
+          });
+
+      const saved = ((branch?.settings ?? {}) as Record<string, unknown>) || {};
+      return {
+        school_name: org?.name ?? 'Xorbay Play',
+        branch_name: branch?.name ?? 'Main Campus',
+        currency: org?.currency ?? 'INR',
+        timezone: org?.timezone ?? 'Asia/Kolkata',
+        settings: {
+          logo_url: typeof saved.logo_url === 'string' ? saved.logo_url : '',
+          tagline: typeof saved.tagline === 'string' ? saved.tagline : 'Learn • Play • Grow',
+          owner_name: typeof saved.owner_name === 'string' ? saved.owner_name : '',
+          owner_signature_url:
+            typeof saved.owner_signature_url === 'string' ? saved.owner_signature_url : '',
+          email: typeof saved.email === 'string' ? saved.email : '',
+          phone: typeof saved.phone === 'string' ? saved.phone : '',
+          website: typeof saved.website === 'string' ? saved.website : '',
+          address: typeof saved.address === 'string' ? saved.address : '',
+          academic_year: typeof saved.academic_year === 'string' ? saved.academic_year : '2026-27',
+          school_timings:
+            typeof saved.school_timings === 'string' ? saved.school_timings : '08:30 AM – 01:30 PM',
+          gst_registration_no:
+            typeof saved.gst_registration_no === 'string' ? saved.gst_registration_no : '',
+        },
+      };
+    });
+  }
+
+  async updateAcademySettings(ctx: TenantContext, input: Record<string, unknown>) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const schoolName = typeof input.school_name === 'string' ? input.school_name.trim() : undefined;
+      const currency = typeof input.currency === 'string' ? input.currency.trim() : undefined;
+      const timezone = typeof input.timezone === 'string' ? input.timezone.trim() : undefined;
+
+      if (schoolName || currency || timezone) {
+        await tx.organization.update({
+          where: { id: ctx.orgId },
+          data: {
+            ...(schoolName ? { name: schoolName } : {}),
+            ...(currency ? { currency } : {}),
+            ...(timezone ? { timezone } : {}),
+          },
+        });
+      }
+
+      const branch = ctx.branchId
+        ? await tx.branch.findUnique({ where: { id: ctx.branchId } })
+        : await tx.branch.findFirst({ where: { organizationId: ctx.orgId } });
+
+      if (branch) {
+        const current = ((branch.settings ?? {}) as Record<string, unknown>) || {};
+        const allowedKeys = [
+          'logo_url',
+          'tagline',
+          'owner_name',
+          'owner_signature_url',
+          'email',
+          'phone',
+          'website',
+          'address',
+          'academic_year',
+          'school_timings',
+          'gst_registration_no',
+        ];
+        const nextSettings: Record<string, unknown> = { ...current };
+        for (const key of allowedKeys) {
+          if (typeof input[key] === 'string') {
+            nextSettings[key] = (input[key] as string).trim();
+          }
+        }
+        const branchName = typeof input.branch_name === 'string' ? input.branch_name.trim() : undefined;
+        await tx.branch.update({
+          where: { id: branch.id },
+          data: {
+            ...(branchName ? { name: branchName } : {}),
+            settings: nextSettings as Prisma.InputJsonValue,
+          },
+        });
+      }
+
+      return this.getAcademySettings(ctx);
+    });
+  }
 }

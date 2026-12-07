@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AllergyBadge } from '../../components/AllergyBadge';
 import { Icon } from '../../components/Icon';
 import { NotebookShell, StudioAction } from '../../components/NotebookShell';
-import { apiFetch } from '../../lib/api';
+import { StaffChatInbox } from '../../components/StaffChatInbox';
+import { apiFetch, uploadMediaFile } from '../../lib/api';
 
 interface RosterStudent {
   id: string;
@@ -52,19 +53,74 @@ export default function TeacherPortalPage() {
   const [roster, setRoster] = useState<RosterStudent[]>(INITIAL_ROSTER);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [activeRoom, setActiveRoom] = useState('Demo Room (2-3y)');
+  const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
+  const [teacherView, setTeacherView] = useState<'home' | 'roster' | 'chats'>('home');
   const [search, setSearch] = useState('');
-  const [clockedIn, setClockedIn] = useState(true);
-  const [syncQueueCount, setSyncQueueCount] = useState(0);
   const [banner, setBanner] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
   const [checkoutStudent, setCheckoutStudent] = useState<RosterStudent | null>(null);
-  const [pinModalOpen, setPinModalOpen] = useState(false);
-  const [staffPin, setStaffPin] = useState('');
   const [joinCode, setJoinCode] = useState('');
   const [rooms, setRooms] = useState<string[]>([
     'Demo Room (2-3y)',
     'Toddler Sunbeams (1-2y)',
     'Pre-K Explorers (3-4y)',
   ]);
+  const [roomIdMap, setRoomIdMap] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    apiFetch<{
+      rooms: Array<{ id: string; name: string; ageBand?: string; age_band?: string }>;
+    }>('/teacher/rooms', { roleOverride: 'TEACHER' })
+      .then((res) => {
+        const fetched = res.rooms ?? [];
+        if (fetched.length === 0) return;
+        const map: Record<string, string> = {};
+        const labels = fetched.map((r) => {
+          const band = r.ageBand ?? r.age_band ?? '';
+          const label = band ? `${r.name} (${band})` : r.name;
+          map[label] = r.id;
+          return label;
+        });
+        setRoomIdMap(map);
+        setRooms(labels);
+        setActiveRoom(labels[0]);
+        setActiveRoomId(fetched[0].id);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    if (!activeRoomId) return;
+    apiFetch<{
+      roster: Array<{
+        student_id: string;
+        first_name: string;
+        last_name: string;
+        attendance_status: string;
+        allergy_badges?: Array<{ label: string }>;
+      }>;
+    }>(`/teacher/rooms/${activeRoomId}/roster`, { roleOverride: 'TEACHER' })
+      .then((res) => {
+        const list = res.roster ?? [];
+        setRoster(
+          list.map((s) => ({
+            id: s.student_id,
+            name: `${s.first_name} ${s.last_name}`.trim(),
+            status:
+              s.attendance_status === 'CHECK_IN' || s.attendance_status === 'TRANSFER_IN'
+                ? 'Checked In'
+                : s.attendance_status === 'CHECK_OUT'
+                  ? 'Checked Out'
+                  : s.attendance_status === 'ABSENT'
+                    ? 'Absent'
+                    : 'Not Checked In',
+            allergies: (s.allergy_badges ?? []).map((b) => b.label),
+            approvedPickups: [],
+          })),
+        );
+        setSelectedIds([]);
+      })
+      .catch(() => undefined);
+  }, [activeRoomId]);
 
   const [incidentModalOpen, setIncidentModalOpen] = useState(false);
   const [incidentForm, setIncidentForm] = useState({
@@ -74,10 +130,66 @@ export default function TeacherPortalPage() {
     action_taken: '',
   });
   const [activityModalOpen, setActivityModalOpen] = useState(false);
+  const [studentDropdownOpen, setStudentDropdownOpen] = useState(false);
+  const [roomFeedFilter, setRoomFeedFilter] = useState<'ALL' | 'PHOTOS' | 'ACTIVITIES'>('ALL');
+  const [quickPostText, setQuickPostText] = useState('');
+  const [quickPostPhoto, setQuickPostPhoto] = useState('');
+  const [quickPostVideo, setQuickPostVideo] = useState('');
+  const [quickPostMediaId, setQuickPostMediaId] = useState('');
+  const quickFileRef = useRef<HTMLInputElement>(null);
+  const [roomFeedItems, setRoomFeedItems] = useState<
+    Array<{
+      id: string;
+      room: string;
+      type: string;
+      title: string;
+      notes: string;
+      audience: string;
+      isAllClass: boolean;
+      time: string;
+      photoUrl?: string;
+      videoUrl?: string;
+    }>
+  >([
+    {
+      id: 'rf-1',
+      room: 'Demo Room (2-3y)',
+      type: 'Today Plan',
+      title: "Today's Plan: Colours & Shapes",
+      notes: 'Circle time at 9:30 AM, finger painting at 10:30 AM, story & music at 11:30 AM.',
+      audience: 'All Class',
+      isAllClass: true,
+      time: '09:00 AM',
+    },
+    {
+      id: 'rf-2',
+      room: 'Toddler Sunbeams (1-2y)',
+      type: 'Today Plan',
+      title: "Today's Plan: Sensory Play & Rhymes",
+      notes: 'Soft blocks & sensory bins at 9:30 AM, fruit snack at 10:30 AM, nap at 12:30 PM.',
+      audience: 'All Class',
+      isAllClass: true,
+      time: '09:00 AM',
+    },
+    {
+      id: 'rf-3',
+      room: 'Pre-K Explorers (3-4y)',
+      type: 'Today Plan',
+      title: "Today's Plan: Phonics & Nature Walk",
+      notes: 'Letter sounds at 9:30 AM, garden observation at 10:45 AM, clay modeling at 11:30 AM.',
+      audience: 'All Class',
+      isAllClass: true,
+      time: '09:00 AM',
+    },
+  ]);
   const [activityForm, setActivityForm] = useState({
-    type: 'Meal' as 'Meal' | 'Nap' | 'Potty' | 'Photo' | 'Medicine' | 'Health',
+    type: 'Meal' as 'Today Plan' | 'Meal' | 'Nap' | 'Potty' | 'Photo' | 'Medicine' | 'Health',
     notes: '',
     allergens: '',
+    audience_mode: 'SELECTED' as 'SELECTED' | 'ALL',
+    photo_url: '',
+    video_url: '',
+    media_id: '',
   });
 
   const toggleSelect = (id: string) => {
@@ -96,8 +208,6 @@ export default function TeacherPortalPage() {
     setRoster((prev) =>
       prev.map((s) => (targets.includes(s.id) ? { ...s, status: 'Checked In' } : s)),
     );
-    setSyncQueueCount((c) => c + 1);
-    setTimeout(() => setSyncQueueCount(0), 600);
     setSelectedIds([]);
     showBanner('ok', `Checked in ${targets.length} children.`);
   };
@@ -147,7 +257,7 @@ export default function TeacherPortalPage() {
     if (!joinCode.trim()) return;
     try {
       const res = await apiFetch<{
-        room: { name: string; age_band: string; class_code?: string };
+        room: { id?: string; name: string; age_band: string; class_code?: string };
         roster: Array<{
           student_id: string;
           first_name: string;
@@ -161,8 +271,12 @@ export default function TeacherPortalPage() {
         body: JSON.stringify({ class_code: joinCode.trim() }),
       });
       const label = `${res.room.name} (${res.room.age_band})`;
+      if (res.room.id) {
+        setRoomIdMap((prev) => ({ ...prev, [label]: res.room.id! }));
+      }
       setRooms((prev) => (prev.includes(label) ? prev : [label, ...prev]));
       setActiveRoom(label);
+      setActiveRoomId(res.room.id ?? null);
       if (res.roster.length > 0) {
         setRoster(
           res.roster.map((s) => ({
@@ -181,30 +295,122 @@ export default function TeacherPortalPage() {
     }
   };
 
-  const handleSubmitActivityModal = (e: React.FormEvent) => {
+  const handleSubmitActivityModal = async (e: React.FormEvent) => {
     e.preventDefault();
     const parsedAllergens = activityForm.allergens
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
+    const targetStudents =
+      activityForm.audience_mode === 'ALL'
+        ? roster
+        : selectedIds.length > 0
+          ? roster.filter((r) => selectedIds.includes(r.id))
+          : roster.filter((r) => r.status === 'Checked In');
+    const targetIds = targetStudents.map((s) => s.id);
     const ok = handleLogActivity(activityForm.type, parsedAllergens);
-    if (ok) {
-      setActivityModalOpen(false);
-      setActivityForm({ type: 'Meal', notes: '', allergens: '' });
+    if (!ok) return;
+
+    const typeMap: Record<typeof activityForm.type, string> = {
+      'Today Plan': 'NOTE',
+      Meal: 'MEAL',
+      Nap: 'NAP',
+      Potty: 'POTTY',
+      Photo: 'PHOTO',
+      Medicine: 'MEDS',
+      Health: 'HEALTH',
+    };
+
+    const itemTitle =
+      activityForm.type === 'Photo'
+        ? activityForm.video_url
+          ? 'Classroom Video'
+          : 'Classroom Photo'
+        : activityForm.type === 'Today Plan'
+          ? "Today's Plan"
+          : `${activityForm.type} Update`;
+
+    const effectiveRoomId = activeRoomId ?? roomIdMap[activeRoom] ?? null;
+    if (!effectiveRoomId || targetIds.length === 0) {
+      showBanner('error', 'No students found in this classroom.');
+      return;
     }
+
+    try {
+      await apiFetch('/activities/batch', {
+        method: 'POST',
+        roleOverride: 'TEACHER',
+        body: JSON.stringify({
+          student_ids: targetIds,
+          room_id: effectiveRoomId,
+          type: typeMap[activityForm.type],
+          data: {
+            title: itemTitle,
+            notes: activityForm.notes.trim() || `${activityForm.type} logged by teacher`,
+            audience_mode: activityForm.audience_mode,
+            ...(activityForm.photo_url ? { photo_url: activityForm.photo_url } : {}),
+            ...(activityForm.video_url ? { video_url: activityForm.video_url } : {}),
+            ...(parsedAllergens.length > 0 ? { allergens: parsedAllergens } : {}),
+          },
+          ...(activityForm.media_id ? { media_ids: [activityForm.media_id] } : {}),
+          visibility: 'FAMILY',
+        }),
+      });
+    } catch (err) {
+      showBanner('error', err instanceof Error ? err.message : 'Could not share activity.');
+      return;
+    }
+
+    const audienceText =
+      activityForm.audience_mode === 'ALL'
+        ? 'All Class'
+        : targetStudents.map((s) => s.name).join(', ') || 'checked-in students';
+
+    setRoomFeedItems((prev) => [
+      {
+        id: `rf-${Date.now()}`,
+        room: activeRoom,
+        type: activityForm.type,
+        title: itemTitle,
+        notes: activityForm.notes.trim() || `${activityForm.type} shared by teacher`,
+        audience: activityForm.audience_mode === 'ALL' ? 'All Class' : `Tagged: ${audienceText}`,
+        isAllClass: activityForm.audience_mode === 'ALL',
+        time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
+        ...(activityForm.photo_url ? { photoUrl: activityForm.photo_url } : {}),
+        ...(activityForm.video_url ? { videoUrl: activityForm.video_url } : {}),
+      },
+      ...prev,
+    ]);
+
+    showBanner('ok', `Shared ${activityForm.type.toLowerCase()} for ${audienceText}.`);
+    setActivityModalOpen(false);
+    setActivityForm({ type: 'Meal', notes: '', allergens: '', audience_mode: 'SELECTED', photo_url: '', video_url: '', media_id: '' });
   };
 
   const checkedInCount = roster.filter((s) => s.status === 'Checked In').length;
-  const staffCount = clockedIn ? 1 : 0;
-  const ratioBreach = checkedInCount > 0 && (staffCount === 0 || checkedInCount / staffCount > 6);
+  const staffCount = 1;
+  const ratioBreach = checkedInCount > 0 && checkedInCount / staffCount > 6;
 
   const studioActions: StudioAction[] = [
     { id: 'checkin', label: 'Check In', icon: 'how_to_reg', onClick: handleBulkCheckIn },
     { id: 'batch', label: 'Log Activity', icon: 'edit_note', onClick: () => setActivityModalOpen(true) },
     { id: 'meal', label: 'Log Meal', icon: 'restaurant', onClick: () => handleLogActivity('Meal') },
     { id: 'nap', label: 'Log Nap', icon: 'bedtime', onClick: () => handleLogActivity('Nap') },
-    { id: 'photo', label: 'Add Photo', icon: 'photo_camera', onClick: () => handleLogActivity('Photo') },
+    {
+      id: 'photo',
+      label: 'Add Photo',
+      icon: 'photo_camera',
+      onClick: () => {
+        setActivityForm((prev) => ({
+          ...prev,
+          type: 'Photo',
+          audience_mode: selectedIds.length > 0 ? 'SELECTED' : 'ALL',
+        }));
+        setActivityModalOpen(true);
+      },
+    },
     { id: 'incident', label: 'Report Incident', icon: 'report', iconColor: 'text-allergy', onClick: () => setIncidentModalOpen(true) },
+    { id: 'chats', label: 'Parent Chats', icon: 'forum', onClick: () => setTeacherView('chats') },
   ];
 
   return (
@@ -217,30 +423,33 @@ export default function TeacherPortalPage() {
       leftTitle="Rooms"
       leftCollapsedItems={[
         {
-          id: 'clock',
-          label: clockedIn ? 'Clocked In' : 'Clock In',
-          icon: clockedIn ? 'timer_off' : 'timer',
-          active: clockedIn,
-          onClick: () => setClockedIn((v) => !v),
-        },
-        {
-          id: 'switch',
-          label: 'Switch Teacher',
-          icon: 'pin',
-          onClick: () => setPinModalOpen(true),
+          id: 'home',
+          label: 'Home',
+          icon: 'home',
+          active: teacherView === 'home',
+          onClick: () => setTeacherView('home'),
         },
         ...rooms.map((rm) => ({
           id: `room-${rm}`,
           label: rm,
           icon: 'meeting_room',
-          active: activeRoom === rm,
-          onClick: () => setActiveRoom(rm),
+          active: teacherView === 'roster' && activeRoom === rm,
+          onClick: () => {
+            setActiveRoom(rm);
+            setActiveRoomId(roomIdMap[rm] ?? null);
+            setTeacherView('roster');
+          },
         })),
+        {
+          id: 'chats',
+          label: 'Parent Chats',
+          icon: 'forum',
+          active: teacherView === 'chats',
+          onClick: () => setTeacherView('chats'),
+        },
       ]}
       rightTitle="Quick Actions"
-      sourceCountLabel={`${checkedInCount} in room`}
-      promptPlaceholder="Write a quick note for selected children..."
-      onPromptSubmit={(text) => showBanner('ok', `Note saved: "${text}"`)}
+      flush={teacherView === 'chats' || teacherView === 'roster'}
       studioActions={studioActions}
       rightBanner={
         <div
@@ -261,35 +470,20 @@ export default function TeacherPortalPage() {
       }
       leftRail={
         <div className="space-y-4">
-          <div className="rounded-2xl bg-gemini-elevated p-3">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-gemini-muted">Status</span>
-              <span className="font-medium text-success">
-                {syncQueueCount > 0 ? 'Saving...' : 'All saved'}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setClockedIn((v) => !v)}
-              className={`mt-3 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full px-4 text-sm font-medium transition ${
-                clockedIn
-                  ? 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200'
-                  : 'bg-gemini-pill text-gemini-pillText'
-              }`}
-            >
-              <Icon name={clockedIn ? 'timer_off' : 'timer'} size={18} />
-              <span>{clockedIn ? 'Clocked In' : 'Clock In'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setPinModalOpen(true)}
-              className="mt-2 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full border border-gemini-border bg-gemini-surfaceAlt px-4 text-sm font-medium hover:bg-gemini-hover"
-            >
-              <Icon name="pin" size={18} />
-              <span>Switch Teacher</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setTeacherView('home')}
+            className={`flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-left text-sm transition ${
+              teacherView === 'home'
+                ? 'bg-gemini-pill text-gemini-pillText font-medium'
+                : 'hover:bg-gemini-hover'
+            }`}
+          >
+            <span className="flex items-center gap-2">
+              <Icon name="home" size={18} />
+              <span>Home</span>
+            </span>
+          </button>
 
           <div className="space-y-1.5">
             <div className="px-2 text-xs font-medium text-gemini-muted">My Rooms</div>
@@ -311,9 +505,13 @@ export default function TeacherPortalPage() {
               <button
                 key={rm}
                 type="button"
-                onClick={() => setActiveRoom(rm)}
+                onClick={() => {
+                  setActiveRoom(rm);
+                  setActiveRoomId(roomIdMap[rm] ?? null);
+                  setTeacherView('roster');
+                }}
                 className={`flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-left text-sm transition ${
-                  activeRoom === rm
+                  teacherView === 'roster' && activeRoom === rm
                     ? 'bg-gemini-pill text-gemini-pillText font-medium'
                     : 'hover:bg-gemini-hover'
                 }`}
@@ -322,6 +520,21 @@ export default function TeacherPortalPage() {
                 <Icon name="chevron_right" size={18} />
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => setTeacherView('chats')}
+              className={`mt-2 flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-left text-sm transition ${
+                teacherView === 'chats'
+                  ? 'bg-gemini-pill text-gemini-pillText font-medium'
+                  : 'hover:bg-gemini-hover'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <Icon name="forum" size={18} />
+                <span>Parent Chats</span>
+              </span>
+              <Icon name="chevron_right" size={18} />
+            </button>
           </div>
         </div>
       }
@@ -345,92 +558,495 @@ export default function TeacherPortalPage() {
         </div>
       )}
 
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="google-sans-flex text-2xl font-normal">{activeRoom}</h1>
-          <p className="text-xs text-gemini-muted">Select children to check in or log activities.</p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={handleBulkCheckIn}
-            className="inline-flex min-h-[48px] items-center gap-2 rounded-full bg-gemini-pill px-5 text-sm font-medium text-gemini-pillText"
-          >
-            <Icon name="how_to_reg" size={18} />
-            <span>Check In ({selectedIds.length || 'All'})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActivityModalOpen(true)}
-            className="inline-flex min-h-[48px] items-center gap-2 rounded-full border border-gemini-border bg-gemini-surfaceAlt px-4 text-sm font-medium hover:bg-gemini-hover"
-          >
-            <Icon name="edit_note" size={18} />
-            <span>Log Activity</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Student Roster */}
-      <div className="space-y-2.5">
-        {roster
-          .filter((s) => s.name.toLowerCase().includes(search.toLowerCase()))
-          .map((student) => {
-            const isSelected = selectedIds.includes(student.id);
-            return (
-              <div
-                key={student.id}
-                className={`flex flex-wrap items-center justify-between gap-3 rounded-3xl border p-4 transition ${
-                  isSelected
-                    ? 'border-gemini-primary bg-gemini-surface'
-                    : 'border-gemini-border bg-gemini-surfaceAlt'
-                }`}
+      {teacherView === 'home' ? (
+        <div className="space-y-5">
+          <div className="hero-banner-gradient flex flex-col justify-between gap-4 rounded-3xl border border-gemini-border/60 p-6 sm:flex-row sm:items-center">
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-800 dark:text-white">
+                Good Morning, Teacher ☀️
+              </h1>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setTeacherView('roster')}
+                className="bg-gemini-pill inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:opacity-95"
               >
-                <button
-                  type="button"
-                  onClick={() => toggleSelect(student.id)}
-                  className="flex min-h-[48px] flex-1 items-center gap-3 text-left"
-                >
-                  <Icon
-                    name={isSelected ? 'check_box' : 'check_box_outline_blank'}
-                    className={isSelected ? 'text-gemini-primary' : 'text-gemini-muted'}
-                    size={22}
-                  />
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium">{student.name}</span>
-                      <AllergyBadge allergens={student.allergies} />
-                    </div>
-                    <div className="mt-0.5 text-xs text-gemini-muted">{student.status}</div>
-                  </div>
-                </button>
+                <Icon name="meeting_room" size={16} />
+                <span>Open Classroom</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTeacherView('chats')}
+                className="inline-flex items-center gap-2 rounded-full border border-gemini-border bg-gemini-elevated px-4 py-2.5 text-xs font-semibold text-gemini-text transition hover:bg-gemini-hover"
+              >
+                <Icon name="forum" size={16} />
+                <span>Parent Chats</span>
+              </button>
+            </div>
+          </div>
 
-                <div className="flex items-center gap-2">
-                  {student.status === 'Checked In' ? (
-                    <button
-                      type="button"
-                      onClick={() => setCheckoutStudent(student)}
-                      className="min-h-[48px] rounded-full bg-gemini-surface px-4 text-xs font-medium hover:bg-gemini-hover"
-                    >
-                      Check Out
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRoster((prev) =>
-                          prev.map((r) => (r.id === student.id ? { ...r, status: 'Checked In' } : r)),
-                        );
-                        showBanner('ok', `${student.name} checked in.`);
-                      }}
-                      className="min-h-[48px] rounded-full bg-gemini-pill px-4 text-xs font-medium text-gemini-pillText"
-                    >
-                      Check In
-                    </button>
-                  )}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <button
+              type="button"
+              onClick={() => setTeacherView('roster')}
+              className="stat-card-gradient-green flex items-center justify-between rounded-3xl border border-gemini-border p-5 text-left transition hover:border-gemini-primary"
+            >
+              <div>
+                <div className="text-xs font-semibold text-gemini-muted">Checked In</div>
+                <div className="mt-1.5 font-mono text-3xl font-bold text-gemini-text">
+                  {checkedInCount} / {roster.length}
                 </div>
               </div>
-            );
-          })}
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
+                <Icon name="how_to_reg" size={22} />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTeacherView('roster')}
+              className="stat-card-gradient-purple flex items-center justify-between rounded-3xl border border-gemini-border p-5 text-left transition hover:border-gemini-primary"
+            >
+              <div>
+                <div className="text-xs font-semibold text-gemini-muted">My Rooms</div>
+                <div className="mt-1.5 font-mono text-3xl font-bold text-gemini-text">
+                  {rooms.length}
+                </div>
+              </div>
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-purple-500/15 text-purple-600 dark:text-purple-300">
+                <Icon name="meeting_room" size={22} />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTeacherView('roster')}
+              className="stat-card-gradient-amber flex items-center justify-between rounded-3xl border border-gemini-border p-5 text-left transition hover:border-gemini-primary"
+            >
+              <div>
+                <div className="text-xs font-semibold text-gemini-muted">Allergy Alerts</div>
+                <div className="mt-1.5 font-mono text-3xl font-bold text-gemini-text">
+                  {roster.filter((s) => s.allergies.length > 0).length}
+                </div>
+              </div>
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-300">
+                <Icon name="warning" size={22} />
+              </div>
+            </button>
+          </div>
+
+          <div className="rounded-3xl border border-gemini-border bg-gemini-elevated p-5">
+            <h2 className="mb-3 text-sm font-bold text-gemini-text">My Classrooms</h2>
+            <div className="grid gap-3 sm:grid-cols-3">
+              {rooms.map((rm) => (
+                <button
+                  key={rm}
+                  type="button"
+                  onClick={() => {
+                    setActiveRoom(rm);
+                    setActiveRoomId(roomIdMap[rm] ?? null);
+                    setTeacherView('roster');
+                  }}
+                  className="flex items-center justify-between rounded-2xl border border-gemini-border bg-gemini-surface p-4 text-left text-sm font-semibold transition hover:border-gemini-primary hover:bg-gemini-hover"
+                >
+                  <span>{rm}</span>
+                  <Icon name="chevron_right" size={18} className="text-gemini-muted" />
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      ) : teacherView === 'chats' ? (
+        <StaffChatInbox mode="TEACHER" searchQuery={search} />
+      ) : (
+      <>
+      <div className="flex h-full min-h-[500px] flex-1 flex-col overflow-hidden">
+        {/* Top Room Header + Student Dropdown Bar */}
+        <div className="relative flex flex-wrap items-center justify-between gap-3 border-b border-gemini-border bg-gemini-elevated px-5 py-3.5">
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="google-sans-flex text-xl font-bold text-gemini-text">{activeRoom}</h1>
+
+            {/* Clickable Student List Bar */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setStudentDropdownOpen((v) => !v)}
+                className="inline-flex items-center gap-2 rounded-full border border-gemini-border bg-gemini-surface px-3.5 py-1.5 text-xs font-semibold text-gemini-text transition hover:bg-gemini-hover"
+              >
+                <Icon name="groups" size={16} className="text-gemini-primary" />
+                <span>
+                  {selectedIds.length > 0
+                    ? `${selectedIds.length} Student${selectedIds.length > 1 ? 's' : ''} Tagged`
+                    : `Students (${roster.length}) · All Class`}
+                </span>
+                <Icon name={studentDropdownOpen ? 'expand_less' : 'expand_more'} size={16} />
+              </button>
+
+              {studentDropdownOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 z-20"
+                    onClick={() => setStudentDropdownOpen(false)}
+                  />
+                  <div className="absolute left-0 z-30 mt-2 w-80 rounded-3xl border border-gemini-border bg-gemini-elevated p-3 shadow-xl sm:w-96">
+                    <div className="mb-2 flex items-center justify-between border-b border-gemini-border pb-2">
+                      <span className="text-xs font-bold text-gemini-text">
+                        Select Students ({selectedIds.length || 'All Class'})
+                      </span>
+                      {selectedIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedIds([])}
+                          className="text-[11px] font-semibold text-gemini-primary hover:underline"
+                        >
+                          Reset to All Class
+                        </button>
+                      )}
+                    </div>
+                    <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
+                      {roster
+                        .filter((s) => s.name.toLowerCase().includes(search.toLowerCase()))
+                        .map((student) => {
+                          const isSelected = selectedIds.includes(student.id);
+                          return (
+                            <div
+                              key={student.id}
+                              className={`flex items-center justify-between gap-2 rounded-2xl border px-3 py-2 transition ${
+                                isSelected
+                                  ? 'border-gemini-primary bg-gemini-surface'
+                                  : 'border-gemini-border bg-gemini-surfaceAlt'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => toggleSelect(student.id)}
+                                className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                              >
+                                <Icon
+                                  name={isSelected ? 'check_box' : 'check_box_outline_blank'}
+                                  className={isSelected ? 'text-gemini-primary' : 'text-gemini-muted'}
+                                  size={19}
+                                />
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="truncate text-xs font-semibold text-gemini-text">
+                                      {student.name}
+                                    </span>
+                                    <AllergyBadge allergens={student.allergies} />
+                                  </div>
+                                  <div className="text-[10px] text-gemini-muted">{student.status}</div>
+                                </div>
+                              </button>
+
+                              {student.status === 'Checked In' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setStudentDropdownOpen(false);
+                                    setCheckoutStudent(student);
+                                  }}
+                                  className="shrink-0 rounded-full bg-gemini-surface px-2.5 py-1 text-[11px] font-medium hover:bg-gemini-hover"
+                                >
+                                  Check Out
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setRoster((prev) =>
+                                      prev.map((r) => (r.id === student.id ? { ...r, status: 'Checked In' } : r)),
+                                    );
+                                    showBanner('ok', `${student.name} checked in.`);
+                                  }}
+                                  className="shrink-0 rounded-full bg-gemini-pill px-2.5 py-1 text-[11px] font-medium text-gemini-pillText"
+                                >
+                                  Check In
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setActivityForm((prev) => ({ ...prev, type: 'Today Plan', audience_mode: 'ALL' }));
+                setActivityModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full bg-gemini-pill px-4 py-2 text-xs font-semibold text-white"
+            >
+              <Icon name="event_note" size={16} />
+              <span>Today&apos;s Plan</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActivityModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-gemini-border bg-gemini-surfaceAlt px-4 py-2 text-xs font-semibold hover:bg-gemini-hover"
+            >
+              <Icon name="edit_note" size={16} />
+              <span>Log Activity</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Daily Activity Timeline (same look as Parent Daily Feed, without Check-In/Out) */}
+        <div className="flex-1 space-y-4 overflow-y-auto p-5">
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: 'ALL', label: 'All Updates', icon: 'timeline' },
+                { id: 'PHOTOS', label: 'Photos & Videos', icon: 'photo_camera' },
+                { id: 'ACTIVITIES', label: 'Activities', icon: 'stars' },
+              ] as const
+            ).map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setRoomFeedFilter(pill.id)}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                  roomFeedFilter === pill.id
+                    ? 'bg-gemini-pill text-white shadow-sm'
+                    : 'border border-gemini-border bg-gemini-surface text-gemini-muted hover:bg-gemini-hover hover:text-gemini-text'
+                }`}
+              >
+                <Icon name={pill.icon} size={15} />
+                <span>{pill.label}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="relative space-y-4 border-l-2 border-dashed border-gemini-border pl-6">
+            <div className="relative -ml-6 pb-1 pt-1">
+              <span className="inline-flex items-center rounded-full border border-gemini-border bg-gemini-surface px-3.5 py-1 font-mono text-[11px] font-semibold text-gemini-muted">
+                Today
+              </span>
+            </div>
+
+            {roomFeedItems
+              .filter((item) => item.room === activeRoom)
+              .filter((item) => {
+                if (roomFeedFilter === 'PHOTOS') return Boolean(item.photoUrl || item.videoUrl || item.type === 'Photo');
+                if (roomFeedFilter === 'ACTIVITIES') return !(item.photoUrl || item.videoUrl || item.type === 'Photo');
+                return true;
+              })
+              .map((item) => {
+                const iconName =
+                  item.photoUrl || item.videoUrl || item.type === 'Photo'
+                    ? 'photo_camera'
+                    : item.type === 'Meal'
+                      ? 'restaurant'
+                      : item.type === 'Nap'
+                        ? 'bedtime'
+                        : 'stars';
+                const iconBg =
+                  item.photoUrl || item.videoUrl || item.type === 'Photo'
+                    ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300'
+                    : 'bg-amber-500/15 text-amber-600 dark:text-amber-300';
+                return (
+                <div key={item.id} className="relative">
+                  <span className="absolute -left-[31px] top-4 flex h-4 w-4 items-center justify-center rounded-full border-2 border-gemini-bg bg-gemini-primary" />
+                  <div className="rounded-3xl border border-gemini-border bg-gemini-elevated p-4 shadow-sm transition hover:border-gemini-primary/60">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-3">
+                        <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl ${iconBg}`}>
+                          <Icon name={iconName} size={20} />
+                        </span>
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-bold text-gemini-text">{item.title}</span>
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                                item.isAllClass
+                                  ? 'bg-purple-500/15 text-purple-700 dark:text-purple-300'
+                                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              }`}
+                            >
+                              {item.audience}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-gemini-muted">
+                            Shared by <span className="font-medium text-gemini-text">Class Teacher</span>
+                          </div>
+                        </div>
+                      </div>
+                      <span className="font-mono text-[11px] font-semibold text-gemini-text">{item.time}</span>
+                    </div>
+                    {item.notes && <p className="mt-2.5 text-sm leading-relaxed text-gemini-muted">{item.notes}</p>}
+                    {item.photoUrl && (
+                      <div className="mt-3 overflow-hidden rounded-2xl border border-gemini-border">
+                        <img src={item.photoUrl} alt={item.title} className="max-h-72 w-full object-cover" />
+                      </div>
+                    )}
+                    {item.videoUrl && (
+                      <div className="mt-3 overflow-hidden rounded-2xl border border-gemini-border">
+                        <video src={item.videoUrl} controls className="max-h-72 w-full" />
+                      </div>
+                    )}
+                  </div>
+                </div>
+                );
+              })}
+          </div>
+        </div>
+
+        {/* Bottom WhatsApp-style Bar with Camera (no filter icon, no Xorbay Play text) */}
+        {(quickPostPhoto || quickPostVideo) && (
+          <div className="flex items-center gap-3 border-t border-gemini-border bg-gemini-surfaceAlt px-4 py-2">
+            {quickPostPhoto ? (
+              <img src={quickPostPhoto} alt="Preview" className="h-12 w-12 rounded-xl object-cover" />
+            ) : (
+              <video src={quickPostVideo} className="h-12 w-12 rounded-xl object-cover" />
+            )}
+            <span className="flex-1 text-xs text-gemini-muted">
+              {quickPostVideo ? 'Video ready to share' : 'Photo ready to share'} ·{' '}
+              {selectedIds.length > 0
+                ? `${selectedIds.length} student${selectedIds.length > 1 ? 's' : ''} tagged`
+                : 'All Class'}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setQuickPostPhoto('');
+                setQuickPostVideo('');
+              }}
+              className="text-gemini-muted hover:text-allergy"
+              aria-label="Remove attachment"
+            >
+              <Icon name="close" size={16} />
+            </button>
+          </div>
+        )}
+
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const text = quickPostText.trim();
+            if (!text && !quickPostPhoto && !quickPostVideo) return;
+            const isAll = selectedIds.length === 0;
+            const targetStudents = isAll
+              ? roster
+              : roster.filter((r) => selectedIds.includes(r.id));
+            const targetIds = targetStudents.map((s) => s.id);
+            const hasMedia = Boolean(quickPostPhoto || quickPostVideo);
+            const itemTitle = quickPostVideo
+              ? 'Classroom Video'
+              : quickPostPhoto
+                ? 'Classroom Photo'
+                : 'Class Update';
+
+            const effectiveRoomId = activeRoomId ?? roomIdMap[activeRoom] ?? null;
+            if (!effectiveRoomId || targetIds.length === 0) {
+              showBanner('error', 'No students found in this classroom.');
+              return;
+            }
+
+            try {
+              await apiFetch('/activities/batch', {
+                method: 'POST',
+                roleOverride: 'TEACHER',
+                body: JSON.stringify({
+                  student_ids: targetIds,
+                  room_id: effectiveRoomId,
+                  type: hasMedia ? 'PHOTO' : 'NOTE',
+                  data: {
+                    title: itemTitle,
+                    notes: text || itemTitle,
+                    audience_mode: isAll ? 'ALL' : 'SELECTED',
+                    ...(quickPostPhoto ? { photo_url: quickPostPhoto } : {}),
+                    ...(quickPostVideo ? { video_url: quickPostVideo } : {}),
+                  },
+                  ...(quickPostMediaId ? { media_ids: [quickPostMediaId] } : {}),
+                  visibility: 'FAMILY',
+                }),
+              });
+            } catch (err) {
+              showBanner('error', err instanceof Error ? err.message : 'Could not share update.');
+              return;
+            }
+
+            const audienceLabel = isAll
+              ? 'All Class'
+              : `Tagged: ${targetStudents.map((s) => s.name).join(', ')}`;
+
+            setRoomFeedItems((prev) => [
+              {
+                id: `rf-${Date.now()}`,
+                room: activeRoom,
+                type: hasMedia ? 'Photo' : 'Today Plan',
+                title: itemTitle,
+                notes: text,
+                audience: audienceLabel,
+                isAllClass: isAll,
+                time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
+                ...(quickPostPhoto ? { photoUrl: quickPostPhoto } : {}),
+                ...(quickPostVideo ? { videoUrl: quickPostVideo } : {}),
+              },
+              ...prev,
+            ]);
+            setQuickPostText('');
+            setQuickPostPhoto('');
+            setQuickPostVideo('');
+            setQuickPostMediaId('');
+            showBanner('ok', `Shared to ${audienceLabel}.`);
+          }}
+          className="flex items-center gap-2 border-t border-gemini-border bg-gemini-elevated px-4 py-3"
+        >
+          <input
+            ref={quickFileRef}
+            type="file"
+            accept="image/*,video/*"
+            className="hidden"
+            onChange={async (e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              const isVideo = file.type.startsWith('video/');
+              e.target.value = '';
+              try {
+                const uploaded = await uploadMediaFile(file, isVideo ? 'VIDEO' : 'PHOTO', 'TEACHER');
+                setQuickPostMediaId(uploaded.media_id);
+                setQuickPostPhoto(isVideo ? '' : uploaded.signed_url);
+                setQuickPostVideo(isVideo ? uploaded.signed_url : '');
+              } catch (err) {
+                showBanner('error', err instanceof Error ? err.message : 'Media upload failed.');
+              }
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => quickFileRef.current?.click()}
+            aria-label="Share photo or video"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gemini-surface text-gemini-primary transition hover:bg-gemini-hover"
+          >
+            <Icon name="photo_camera" size={19} />
+          </button>
+          <input
+            type="text"
+            value={quickPostText}
+            onChange={(e) => setQuickPostText(e.target.value)}
+            placeholder={
+              selectedIds.length > 0
+                ? `Share activity/photo for ${selectedIds.length} tagged student${selectedIds.length > 1 ? 's' : ''}...`
+                : 'Share daily activity or photo with All Class...'
+            }
+            className="min-w-0 flex-1 rounded-full border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm text-gemini-text placeholder:text-gemini-muted focus:border-gemini-primary focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={!quickPostText.trim() && !quickPostPhoto && !quickPostVideo}
+            aria-label="Send"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gemini-pill text-white transition hover:opacity-90 disabled:opacity-50"
+          >
+            <Icon name="send" size={18} />
+          </button>
+        </form>
       </div>
 
       {/* Modal: Approved Pickup Check-Out */}
@@ -489,43 +1105,6 @@ export default function TeacherPortalPage() {
         </div>
       )}
 
-      {/* Modal: Staff PIN Quick-Switch */}
-      {pinModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="max-h-[90vh] w-full max-w-sm overflow-y-auto rounded-4xl bg-gemini-elevated p-6 shadow-xl">
-            <h3 className="text-lg font-medium">Switch Teacher</h3>
-            <p className="mt-1 text-xs text-gemini-muted">Enter your 4-6 digit PIN.</p>
-            <input
-              type="password"
-              value={staffPin}
-              onChange={(e) => setStaffPin(e.target.value)}
-              placeholder="••••"
-              className="mt-4 w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-3 text-center font-mono text-xl tracking-widest focus:outline-none"
-            />
-            <div className="mt-4 flex gap-2">
-              <button
-                type="button"
-                onClick={() => setPinModalOpen(false)}
-                className="min-h-[48px] flex-1 rounded-full bg-gemini-surface text-sm font-medium"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPinModalOpen(false);
-                  setStaffPin('');
-                  showBanner('ok', 'Teacher switched.');
-                }}
-                className="min-h-[48px] flex-1 rounded-full bg-gemini-pill text-sm font-medium text-gemini-pillText"
-              >
-                Switch
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Modal: Log Activity */}
       {activityModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
@@ -542,13 +1121,94 @@ export default function TeacherPortalPage() {
                 onChange={(e) => setActivityForm({ ...activityForm, type: e.target.value as typeof activityForm.type })}
                 className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
               >
+                <option value="Today Plan">Today&apos;s Plan</option>
+                <option value="Photo">Photo</option>
                 <option value="Meal">Meal</option>
                 <option value="Nap">Nap</option>
                 <option value="Potty">Potty</option>
-                <option value="Photo">Photo</option>
                 <option value="Medicine">Medicine</option>
                 <option value="Health">Health</option>
               </select>
+
+              {/* Share target: Ticked Student(s) vs All Students */}
+              <div className="rounded-2xl border border-gemini-border bg-gemini-surfaceAlt p-3">
+                <div className="mb-2 text-xs font-medium text-gemini-muted">Share With</div>
+                <div className="grid grid-cols-2 gap-1.5 rounded-full bg-gemini-surface p-1">
+                  <button
+                    type="button"
+                    onClick={() => setActivityForm({ ...activityForm, audience_mode: 'SELECTED' })}
+                    className={`rounded-full py-1.5 text-xs font-semibold transition ${
+                      activityForm.audience_mode === 'SELECTED'
+                        ? 'bg-gemini-pill text-gemini-pillText'
+                        : 'text-gemini-muted hover:text-gemini-text'
+                    }`}
+                  >
+                    Ticked ({selectedIds.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActivityForm({ ...activityForm, audience_mode: 'ALL' })}
+                    className={`rounded-full py-1.5 text-xs font-semibold transition ${
+                      activityForm.audience_mode === 'ALL'
+                        ? 'bg-gemini-pill text-gemini-pillText'
+                        : 'text-gemini-muted hover:text-gemini-text'
+                    }`}
+                  >
+                    All Students
+                  </button>
+                </div>
+                {activityForm.audience_mode === 'SELECTED' && (
+                  <div className="mt-2.5 max-h-28 space-y-1 overflow-y-auto">
+                    {roster.map((st) => {
+                      const ticked = selectedIds.includes(st.id);
+                      return (
+                        <label key={st.id} className="flex cursor-pointer items-center gap-2 rounded-xl px-2 py-1 text-xs hover:bg-gemini-hover">
+                          <input
+                            type="checkbox"
+                            checked={ticked}
+                            onChange={() => toggleSelect(st.id)}
+                            className="h-4 w-4 accent-purple-600"
+                          />
+                          <span>{st.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {activityForm.type === 'Photo' && (
+                <div className="space-y-2 rounded-2xl border border-gemini-border bg-gemini-surfaceAlt p-3">
+                  <label className="block text-xs font-medium text-gemini-muted">Photo or Video</label>
+                  <input
+                    type="file"
+                    accept="image/*,video/*"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const isVideo = file.type.startsWith('video/');
+                      try {
+                        const uploaded = await uploadMediaFile(file, isVideo ? 'VIDEO' : 'PHOTO', 'TEACHER');
+                        setActivityForm((prev) => ({
+                          ...prev,
+                          media_id: uploaded.media_id,
+                          photo_url: isVideo ? '' : uploaded.signed_url,
+                          video_url: isVideo ? uploaded.signed_url : '',
+                        }));
+                      } catch (err) {
+                        showBanner('error', err instanceof Error ? err.message : 'Media upload failed.');
+                      }
+                    }}
+                    className="w-full text-xs text-gemini-muted"
+                  />
+                  <input
+                    placeholder="Or paste photo URL..."
+                    value={activityForm.photo_url}
+                    onChange={(e) => setActivityForm({ ...activityForm, photo_url: e.target.value, video_url: '' })}
+                    className="w-full rounded-xl border border-gemini-border bg-gemini-bg px-3 py-2 text-xs focus:outline-none"
+                  />
+                </div>
+              )}
               <input
                 placeholder="Notes (e.g. Finished lunch)"
                 value={activityForm.notes}
@@ -629,6 +1289,8 @@ export default function TeacherPortalPage() {
             </div>
           </form>
         </div>
+      )}
+      </>
       )}
     </NotebookShell>
   );

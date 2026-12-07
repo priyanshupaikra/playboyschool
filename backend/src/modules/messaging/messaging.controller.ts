@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
   Put,
 } from '@nestjs/common';
@@ -19,6 +20,7 @@ import {
   CreateThreadSchema,
   NewsletterSchema,
   QuietHoursSchema,
+  RescheduleBroadcastSchema,
   SendMessageSchema,
 } from './messaging.schemas';
 import { MessagingService } from './messaging.service';
@@ -31,6 +33,11 @@ export class MessagingController {
   @Get('messages/threads')
   listThreads(@Tenant() ctx: TenantContext) {
     return this.messagingService.listThreads(ctx);
+  }
+
+  @Get('messages/threads/:id/messages')
+  threadMessages(@Tenant() ctx: TenantContext, @Param('id') id: string) {
+    return this.messagingService.getThreadMessages(ctx, id);
   }
 
   @Post('messages/threads')
@@ -113,5 +120,23 @@ export class MessagingController {
   @Roles('HQ_SUPER_ADMIN', 'BRANCH_ADMIN', 'TEACHER', 'STAFF', 'ACCOUNTANT', 'PARENT', 'STUDENT')
   listBroadcasts(@Tenant() ctx: TenantContext) {
     return this.messagingService.listBroadcasts(ctx);
+  }
+
+  @Patch('broadcasts/:id')
+  @Roles('HQ_SUPER_ADMIN', 'BRANCH_ADMIN')
+  rescheduleBroadcast(
+    @Tenant() ctx: TenantContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(RescheduleBroadcastSchema))
+    body: ReturnType<typeof RescheduleBroadcastSchema.parse>,
+  ) {
+    return this.messagingService.rescheduleBroadcast(ctx, id, body.scheduled_at);
+  }
+
+  @Delete('broadcasts/:id')
+  @HttpCode(HttpStatus.OK)
+  @Roles('HQ_SUPER_ADMIN', 'BRANCH_ADMIN')
+  cancelBroadcast(@Tenant() ctx: TenantContext, @Param('id') id: string) {
+    return this.messagingService.cancelBroadcast(ctx, id);
   }
 }

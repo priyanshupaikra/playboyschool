@@ -1,0 +1,375 @@
+'use client';
+
+import { useQuery } from '@tanstack/react-query';
+import React, { useEffect, useRef, useState } from 'react';
+import { apiFetch, PortalRole, uploadMediaFile } from '../lib/api';
+import { Icon } from './Icon';
+
+interface StaffChatInboxProps {
+  mode: 'ADMIN' | 'TEACHER';
+  searchQuery?: string;
+}
+
+function parseChatBody(body: string): { photoUrl: string | null; text: string } {
+  if (body.startsWith('[PHOTO:')) {
+    const endIdx = body.indexOf(']');
+    if (endIdx > 7) {
+      return {
+        photoUrl: body.slice(7, endIdx),
+        text: body.slice(endIdx + 1).trim(),
+      };
+    }
+  }
+  return { photoUrl: null, text: body };
+}
+
+export function StaffChatInbox({ mode, searchQuery = '' }: StaffChatInboxProps) {
+  const roleOverride: PortalRole = mode === 'ADMIN' ? 'BRANCH_ADMIN' : 'TEACHER';
+  const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
+  const [photoDraft, setPhotoDraft] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const threadsQuery = useQuery({
+    queryKey: ['staff-chat-threads', mode],
+    queryFn: () =>
+      apiFetch<{
+        threads: Array<{
+          id: string;
+          kind: 'ADMIN' | 'TEACHER' | 'STAFF';
+          student_name?: string | null;
+          room_name?: string | null;
+          messages?: Array<{ body: string; createdAt: string }>;
+        }>;
+      }>('/messages/threads', { roleOverride }),
+    refetchInterval: 8000,
+    retry: false,
+  });
+
+  const allThreads = threadsQuery.data?.threads ?? [];
+  const q = searchQuery.trim().toLowerCase();
+  const threads = q
+    ? allThreads.filter(
+        (t) =>
+          (t.student_name ?? '').toLowerCase().includes(q) ||
+          (t.room_name ?? '').toLowerCase().includes(q) ||
+          (t.messages?.[0]?.body ?? '').toLowerCase().includes(q),
+      )
+    : allThreads;
+
+  useEffect(() => {
+    if (!selectedThreadId && threads.length > 0) {
+      setSelectedThreadId(threads[0].id);
+    }
+  }, [threads, selectedThreadId]);
+
+  const activeThread = threads.find((t) => t.id === selectedThreadId) ?? threads[0] ?? null;
+
+  const messagesQuery = useQuery({
+    queryKey: ['staff-chat-messages', mode, activeThread?.id],
+    queryFn: () =>
+      apiFetch<{
+        messages: Array<{
+          id: string;
+          sender_name: string;
+          sender_role: string;
+          body: string;
+          is_mine: boolean;
+          createdAt: string;
+        }>;
+      }>(`/messages/threads/${activeThread!.id}/messages`, { roleOverride }),
+    enabled: Boolean(activeThread?.id),
+    refetchInterval: 5000,
+    retry: false,
+  });
+
+  const messages = messagesQuery.data?.messages ?? [];
+
+  const handleSend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = draft.trim();
+    if ((!text && !photoDraft) || !activeThread?.id) return;
+    const body = photoDraft ? `[PHOTO:${photoDraft}]${text ? `\n${text}` : ''}` : text;
+    setSending(true);
+    try {
+      await apiFetch(`/messages/threads/${activeThread.id}/messages`, {
+        method: 'POST',
+        roleOverride,
+        body: JSON.stringify({
+          topic: mode === 'ADMIN' ? 'Admin' : 'Teacher / Staff',
+          body,
+        }),
+      });
+      setDraft('');
+      setPhotoDraft(null);
+      await Promise.all([messagesQuery.refetch(), threadsQuery.refetch()]);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const formatTime = (iso?: string) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime())
+      ? ''
+      : d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+  };
+
+  return (
+    <div className="flex h-full min-h-[500px] flex-1 flex-col overflow-hidden bg-gemini-elevated sm:flex-row">
+      {/* Left Family Thread List */}
+      <div className="flex w-full shrink-0 flex-col border-b border-gemini-border bg-gemini-surfaceAlt sm:w-72 sm:border-b-0 sm:border-r">
+        <div className="flex h-16 shrink-0 items-center border-b border-gemini-border px-4">
+          <h2 className="google-sans-flex text-lg font-bold text-gemini-text">
+            {mode === 'ADMIN' ? 'Admin Chats' : 'Chats'}
+          </h2>
+          <button
+            type="button"
+            onClick={() => {
+              void threadsQuery.refetch();
+              if (activeThread?.id) void messagesQuery.refetch();
+            }}
+            title="Refresh chats"
+            aria-label="Refresh chats"
+            className="flex h-8 w-8 items-center justify-center rounded-full bg-gemini-surface text-gemini-muted transition hover:bg-gemini-hover hover:text-gemini-text"
+          >
+            <Icon
+              name="refresh"
+              size={18}
+              className={threadsQuery.isFetching || messagesQuery.isFetching ? 'animate-spin' : ''}
+            />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-1 overflow-y-auto p-2">
+          {threads.length === 0 ? (
+            <div className="p-4 text-center text-xs text-gemini-muted">
+              {q
+                ? `No chats matching "${searchQuery}".`
+                : `No ${mode === 'ADMIN' ? 'Admin' : 'Teacher / Staff'} parent chats yet.`}
+            </div>
+          ) : (
+            threads.map((t) => {
+              const isSelected = activeThread?.id === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSelectedThreadId(t.id)}
+                  className={`flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left transition ${
+                    isSelected
+                      ? 'bg-gemini-pill text-gemini-pillText shadow-sm'
+                      : 'text-gemini-text hover:bg-gemini-hover'
+                  }`}
+                >
+                  <div
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
+                      isSelected
+                        ? 'bg-white/20 text-white'
+                        : 'bg-purple-500/15 text-purple-600 dark:text-purple-300'
+                    }`}
+                  >
+                    <Icon name="family_restroom" size={20} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="truncate text-sm font-semibold">
+                        {t.student_name || 'Family Chat'}
+                      </span>
+                      {t.room_name && (
+                        <span className={`shrink-0 text-[10px] ${isSelected ? 'text-white/80' : 'text-gemini-muted'}`}>
+                          {t.room_name}
+                        </span>
+                      )}
+                    </div>
+                    <p className={`truncate text-xs ${isSelected ? 'text-white/80' : 'text-gemini-muted'}`}>
+                      {t.messages?.[0]?.body
+                        ? t.messages[0].body.startsWith('[PHOTO:')
+                          ? '📷 Photo'
+                          : t.messages[0].body
+                        : 'No messages yet'}
+                    </p>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {/* Right Chat Pane */}
+      <div className="flex min-h-0 flex-1 flex-col bg-gemini-bg">
+        {activeThread ? (
+          <>
+            <div className="flex h-16 shrink-0 items-center justify-between border-b border-gemini-border bg-gemini-elevated px-5">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gemini-surface text-gemini-primary">
+                  <Icon name="family_restroom" size={20} />
+                </div>
+                <div>
+                  <div className="text-sm font-bold text-gemini-text">
+                    {activeThread.student_name || 'Family Chat'}
+                    {activeThread.room_name ? ` · ${activeThread.room_name}` : ''}
+                  </div>
+                  <div className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                    {mode === 'ADMIN' ? 'Admin ↔ Both Parents' : 'Teacher / Staff ↔ Both Parents'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void threadsQuery.refetch();
+                  void messagesQuery.refetch();
+                }}
+                title="Refresh messages"
+                aria-label="Refresh messages"
+                className="inline-flex items-center gap-1.5 rounded-full border border-gemini-border bg-gemini-surface px-3 py-1.5 text-xs font-medium text-gemini-text transition hover:bg-gemini-hover"
+              >
+                <Icon
+                  name="refresh"
+                  size={15}
+                  className={messagesQuery.isFetching ? 'animate-spin' : ''}
+                />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-2.5 overflow-y-auto bg-gemini-surface/40 p-4">
+              {messages.length === 0 ? (
+                <div className="flex h-full items-center justify-center">
+                  <div className="rounded-2xl border border-gemini-border bg-gemini-elevated px-4 py-2 text-xs text-gemini-muted">
+                    No messages yet.
+                  </div>
+                </div>
+              ) : (
+                messages.map((m) => (
+                  <div key={m.id} className={`flex flex-col ${m.is_mine ? 'items-end' : 'items-start'}`}>
+                    <div
+                      className={`max-w-[75%] rounded-2xl px-3.5 py-2 text-sm shadow-sm ${
+                        m.is_mine
+                          ? 'rounded-br-sm bg-gemini-pill text-white'
+                          : 'rounded-bl-sm border border-gemini-border bg-gemini-elevated text-gemini-text'
+                      }`}
+                    >
+                      <div
+                        className={`mb-0.5 flex items-center gap-1.5 text-[11px] font-semibold ${
+                          m.is_mine ? 'text-white/95' : 'text-gemini-primary'
+                        }`}
+                      >
+                        <span>{m.sender_name}</span>
+                        <span
+                          className={`rounded-full px-1.5 py-0.2 text-[9px] font-medium ${
+                            m.is_mine
+                              ? 'bg-white/20 text-white'
+                              : 'bg-gemini-surface text-gemini-muted'
+                          }`}
+                        >
+                          {m.sender_role}
+                        </span>
+                      </div>
+                      {(() => {
+                        const parsed = parseChatBody(m.body);
+                        return (
+                          <>
+                            {parsed.photoUrl && (
+                              <img
+                                src={parsed.photoUrl}
+                                alt="Shared photo"
+                                className="mb-1.5 max-h-56 w-full rounded-xl object-cover"
+                              />
+                            )}
+                            {parsed.text && <div className="leading-snug">{parsed.text}</div>}
+                          </>
+                        );
+                      })()}
+                      <div
+                        className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
+                          m.is_mine ? 'text-white/75' : 'text-gemini-muted'
+                        }`}
+                      >
+                        <span>{formatTime(m.createdAt)}</span>
+                        {m.is_mine && <Icon name="done_all" size={13} />}
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {photoDraft && (
+              <div className="flex items-center gap-3 border-t border-gemini-border bg-gemini-surfaceAlt px-4 py-2">
+                <img src={photoDraft} alt="Preview" className="h-12 w-12 rounded-xl object-cover" />
+                <span className="flex-1 text-xs text-gemini-muted">Photo ready to send</span>
+                <button
+                  type="button"
+                  onClick={() => setPhotoDraft(null)}
+                  className="text-gemini-muted hover:text-allergy"
+                  aria-label="Remove photo"
+                >
+                  <Icon name="close" size={16} />
+                </button>
+              </div>
+            )}
+
+            <form
+              onSubmit={handleSend}
+              className="flex items-center gap-2 border-t border-gemini-border bg-gemini-elevated px-4 py-3"
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  e.target.value = '';
+                  try {
+                    const uploaded = await uploadMediaFile(
+                      file,
+                      'PHOTO',
+                      mode === 'ADMIN' ? 'BRANCH_ADMIN' : 'TEACHER',
+                    );
+                    setPhotoDraft(uploaded.signed_url);
+                  } catch {
+                    // Ignore if upload fails in offline demo
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="Attach photo"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gemini-surface text-gemini-primary transition hover:bg-gemini-hover"
+              >
+                <Icon name="photo_camera" size={19} />
+              </button>
+              <input
+                type="text"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder={`Reply as ${mode === 'ADMIN' ? 'Admin' : 'Teacher / Staff'}...`}
+                className="min-w-0 flex-1 rounded-full border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm text-gemini-text placeholder:text-gemini-muted focus:border-gemini-primary focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={sending || (!draft.trim() && !photoDraft)}
+                aria-label="Send reply"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gemini-pill text-white transition hover:opacity-90 disabled:opacity-50"
+              >
+                <Icon name="send" size={18} />
+              </button>
+            </form>
+          </>
+        ) : (
+          <div className="flex flex-1 items-center justify-center text-xs text-gemini-muted">
+            Select a conversation to view messages.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

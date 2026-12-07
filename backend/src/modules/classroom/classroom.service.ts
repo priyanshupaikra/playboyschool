@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { AuditService } from '../../common/audit/audit.service';
 import { ApiException } from '../../common/errors/api-error';
 import { TenantContext } from '../../common/middleware/tenant-context.middleware';
-import { createSignedMediaUrl } from '../../common/security/crypto.util';
+import { StorageService } from '../../common/storage/storage.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RealtimeService } from '../realtime/realtime.module';
 
@@ -14,6 +14,7 @@ export class ClassroomService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly realtime: RealtimeService,
+    private readonly storage: StorageService,
   ) {}
 
   async batchActivities(
@@ -102,7 +103,7 @@ export class ClassroomService {
           });
         }
 
-        if (input.visibility === 'FAMILY') {
+        if (input.visibility === 'FAMILY' && input.data?.audience_mode !== 'ALL') {
           await tx.feedItem.create({
             data: {
               organizationId: ctx.orgId,
@@ -122,6 +123,25 @@ export class ClassroomService {
         }
 
         created.push(act);
+      }
+
+      if (input.visibility === 'FAMILY' && input.data?.audience_mode === 'ALL' && created.length > 0) {
+        await tx.feedItem.create({
+          data: {
+            organizationId: ctx.orgId,
+            branchId: room.branchId,
+            type: input.type,
+            audienceScope: AudienceScope.ROOM,
+            roomId: room.id,
+            studentId: null,
+            authorId: ctx.userId,
+            sourceRef: created[0].id,
+            payload: input.data as Prisma.InputJsonValue,
+            mediaIds: input.media_ids,
+            visibility: ActivityVisibility.FAMILY,
+            status: 'APPROVED',
+          },
+        });
       }
 
       this.realtime.emit('feed.new', ctx.orgId, room.branchId, {
@@ -216,7 +236,9 @@ export class ClassroomService {
     }
 
     const mediaId = randomUUID();
-    const s3Key = `orgs/${ctx.orgId}/branches/${ctx.branchId}/${mediaId}-${input.filename}`;
+    const safeFilename = input.filename.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const s3Key = `orgs/${ctx.orgId}/branches/${ctx.branchId}/${mediaId}-${safeFilename}`;
+    const uploadUrl = await this.storage.getSignedUploadUrl(s3Key, input.content_type, 900);
 
     return this.prisma.withTenantContext(ctx, async (tx) => {
       const asset = await tx.mediaAsset.create({
@@ -232,7 +254,7 @@ export class ClassroomService {
 
       return {
         media_id: asset.id,
-        upload_url: createSignedMediaUrl(`upload/${s3Key}`, 900),
+        upload_url: uploadUrl,
         expires_in_seconds: 900,
       };
     });
@@ -247,6 +269,15 @@ export class ClassroomService {
         throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Media asset not found.');
       }
 
+      const head = await this.storage.headObject(existing.s3Key);
+      if (!head.exists) {
+        throw new ApiException(
+          HttpStatus.CONFLICT,
+          'MEDIA_NOT_READY',
+          'Uploaded object was not found in storage.',
+        );
+      }
+
       const updated = await tx.mediaAsset.update({
         where: { id: mediaId },
         data: { status: 'READY' },
@@ -255,7 +286,7 @@ export class ClassroomService {
       return {
         media_id: updated.id,
         status: updated.status,
-        signed_url: createSignedMediaUrl(updated.s3Key, 900),
+        signed_url: await this.storage.getSignedDownloadUrl(updated.s3Key, 900),
       };
     });
   }

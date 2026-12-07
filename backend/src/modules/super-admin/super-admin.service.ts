@@ -2,7 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { Role } from '@prisma/client';
 import { ApiException } from '../../common/errors/api-error';
 import { TenantContext } from '../../common/middleware/tenant-context.middleware';
-import { generateClassCode, hashSecret } from '../../common/security/crypto.util';
+import { generateClassCode, hashSecret, signJwt } from '../../common/security/crypto.util';
 import { PrismaService } from '../../prisma/prisma.service';
 
 @Injectable()
@@ -473,6 +473,55 @@ export class SuperAdminService {
       invoices,
       staff,
       inquiries,
+    };
+  }
+
+  async enterSchool(ctx: TenantContext, orgId: string, branchId?: string) {
+    const org = await this.prisma.organization.findUnique({
+      where: { id: orgId },
+      include: { branches: { orderBy: { createdAt: 'asc' } } },
+    });
+    if (!org) {
+      throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Organization not found.');
+    }
+
+    const targetBranch = branchId
+      ? org.branches.find((b) => b.id === branchId)
+      : org.branches[0];
+    if (!targetBranch) {
+      throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'No branch found for this school.');
+    }
+
+    const accessToken = signJwt(
+      {
+        sub: ctx.userId,
+        org_id: org.id,
+        branch_id: targetBranch.id,
+        role: 'HQ_SUPER_ADMIN',
+        branch_ids: org.branches.map((b) => b.id),
+      },
+      3600,
+    );
+
+    await this.prisma.auditLog.create({
+      data: {
+        organizationId: org.id,
+        branchId: targetBranch.id,
+        actorId: ctx.userId,
+        actorRole: ctx.role,
+        entityType: 'organization',
+        entityId: org.id,
+        action: 'SUPER_ADMIN_ENTERED_SCHOOL',
+        afterState: { org_name: org.name, branch_id: targetBranch.id },
+      },
+    });
+
+    return {
+      access_token: accessToken,
+      org_id: org.id,
+      branch_id: targetBranch.id,
+      org_name: org.name,
+      role: 'HQ_SUPER_ADMIN',
     };
   }
 }

@@ -34,6 +34,7 @@ interface NotebookShellProps {
   onViewModeChange?: (mode: 'grid' | 'list') => void;
   leftTitle?: string;
   leftRail?: React.ReactNode;
+  leftFooter?: React.ReactNode;
   leftCollapsedItems?: CollapsedNavItem[];
   rightTitle?: string;
   rightBanner?: React.ReactNode;
@@ -43,6 +44,8 @@ interface NotebookShellProps {
   promptPlaceholder?: string;
   onPromptSubmit?: (text: string) => void;
   sourceCountLabel?: string;
+  flush?: boolean;
+  onOpenAcademySettings?: () => void;
   children: React.ReactNode;
 }
 
@@ -64,6 +67,7 @@ export function NotebookShell({
   onViewModeChange,
   leftTitle = 'Sources',
   leftRail,
+  leftFooter,
   leftCollapsedItems,
   rightTitle = 'Studio',
   rightBanner,
@@ -73,13 +77,14 @@ export function NotebookShell({
   promptPlaceholder = 'Ask or run a quick action...',
   onPromptSubmit,
   sourceCountLabel,
+  flush = false,
+  onOpenAcademySettings,
   children,
 }: NotebookShellProps) {
   const pathname = usePathname();
   const router = useRouter();
   const { theme, dark, setTheme, toggleDark } = useTheme();
   const [leftOpen, setLeftOpen] = useState(true);
-  const [rightOpen, setRightOpen] = useState(true);
   const [railTooltip, setRailTooltip] = useState<{
     label: string;
     top: number;
@@ -94,16 +99,51 @@ export function NotebookShell({
   const [promptText, setPromptText] = useState('');
   const [displayName, setDisplayName] = useState<string | null>(null);
   const [schoolName, setSchoolName] = useState<string | null>(null);
+  const [schoolLogoUrl, setSchoolLogoUrl] = useState<string | null>(null);
+  const [schoolTagline, setSchoolTagline] = useState<string>('Learn • Play • Grow');
+  const [academyInfo, setAcademyInfo] = useState<{
+    schoolName?: string | null;
+    branchName?: string | null;
+    logoUrl?: string;
+    tagline?: string;
+    ownerName?: string;
+    ownerSignatureUrl?: string;
+    email?: string;
+    phone?: string;
+    website?: string;
+    address?: string;
+    academicYear?: string;
+    schoolTimings?: string;
+  }>({});
+  const [academyModalOpen, setAcademyModalOpen] = useState(false);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [broadcasts, setBroadcasts] = useState<Array<{ id: string; title?: string; body?: string; sender_name?: string }>>([]);
   const headerRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const session = getSession();
+    setIsSuperAdmin(session.role === 'HQ_SUPER_ADMIN');
     if (session.fullName) {
       setDisplayName(session.fullName);
     }
     if (session.token) {
-      apiFetch<{ user?: { fullName?: string }; organization_name?: string | null }>('/me')
+      apiFetch<{
+        user?: { fullName?: string };
+        organization_name?: string | null;
+        branch_name?: string | null;
+        feature_flags?: {
+          logo_url?: string;
+          tagline?: string;
+          owner_name?: string;
+          owner_signature_url?: string;
+          email?: string;
+          phone?: string;
+          website?: string;
+          address?: string;
+          academic_year?: string;
+          school_timings?: string;
+        };
+      }>('/me')
         .then((me) => {
           if (me?.user?.fullName) {
             setDisplayName(me.user.fullName);
@@ -112,6 +152,26 @@ export function NotebookShell({
           if (me?.organization_name) {
             setSchoolName(me.organization_name);
           }
+          if (me?.feature_flags?.logo_url) {
+            setSchoolLogoUrl(me.feature_flags.logo_url);
+          }
+          if (me?.feature_flags?.tagline) {
+            setSchoolTagline(me.feature_flags.tagline);
+          }
+          setAcademyInfo({
+            schoolName: me?.organization_name,
+            branchName: me?.branch_name,
+            logoUrl: me?.feature_flags?.logo_url,
+            tagline: me?.feature_flags?.tagline,
+            ownerName: me?.feature_flags?.owner_name,
+            ownerSignatureUrl: me?.feature_flags?.owner_signature_url,
+            email: me?.feature_flags?.email,
+            phone: me?.feature_flags?.phone,
+            website: me?.feature_flags?.website,
+            address: me?.feature_flags?.address,
+            academicYear: me?.feature_flags?.academic_year,
+            schoolTimings: me?.feature_flags?.school_timings,
+          });
         })
         .catch(() => undefined);
     }
@@ -178,23 +238,36 @@ export function NotebookShell({
 
   return (
     <div className="flex min-h-screen flex-col bg-gemini-bg text-gemini-text lg:h-screen lg:overflow-hidden">
-      {/* Top Gemini NotebookLM Header */}
-      <header ref={headerRef} className="sticky top-0 z-30 flex h-16 items-center justify-between gap-2 bg-gemini-bg/95 px-3 backdrop-blur-sm sm:gap-3 sm:px-4 md:px-6">
+      {/* Top Header */}
+      <header ref={headerRef} className="sticky top-0 z-30 flex h-16 items-center justify-between gap-2 border-b border-gemini-border/60 bg-gemini-elevated/95 px-3 backdrop-blur-sm sm:gap-3 sm:px-4 md:px-6">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-          <Link href={portalHome} className="flex shrink-0 items-center gap-2">
-            <span className="flex h-9 w-9 items-center justify-center rounded-full bg-gemini-surface">
-              <Icon name="graphic_eq" className="text-gemini-primary" size={22} />
+          <Link href={portalHome} className="flex shrink-0 items-center gap-2.5">
+            <span className="flex h-9 w-9 items-center justify-center overflow-hidden rounded-full">
+              {schoolLogoUrl && roleBadge !== 'Super Admin' ? (
+                <img src={schoolLogoUrl} alt={schoolName || portalName} className="h-9 w-9 rounded-full object-cover" />
+              ) : (
+                <svg viewBox="0 0 100 100" className="h-9 w-9 drop-shadow-sm" aria-hidden="true">
+                  <circle cx="50" cy="50" r="44" fill="#ede9fe" />
+                  <path d="M 28 64 A 24 24 0 0 0 72 64" fill="none" stroke="#0ea5e9" strokeWidth="6" strokeLinecap="round" />
+                  <circle cx="50" cy="40" r="14" fill="#10b981" />
+                  <circle cx="34" cy="48" r="8" fill="#f59e0b" />
+                  <circle cx="66" cy="48" r="8" fill="#ec4899" />
+                  <circle cx="50" cy="24" r="5" fill="#8b5cf6" />
+                  <circle cx="46" cy="38" r="1.5" fill="#ffffff" />
+                  <circle cx="54" cy="38" r="1.5" fill="#ffffff" />
+                  <path d="M 47 43 Q 50 46 53 43" stroke="#ffffff" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+                </svg>
+              )}
             </span>
-            <span className="google-sans-flex hidden text-lg font-medium tracking-tight sm:inline">
-              Xorbay Play
-            </span>
+            <div className="flex flex-col">
+              <span className="google-sans-flex max-w-[180px] truncate text-base font-bold leading-tight tracking-tight text-gemini-text sm:max-w-none">
+                {roleBadge === 'Super Admin' ? 'Xorbay Play' : schoolName || portalName}
+              </span>
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-gemini-muted">
+                {roleBadge === 'Super Admin' ? 'Learn • Play • Grow' : schoolTagline}
+              </span>
+            </div>
           </Link>
-
-          {roleBadge !== 'Super Admin' && (
-            <span className="max-w-[160px] truncate rounded-full bg-gemini-surface px-3 py-1.5 text-xs font-medium text-gemini-text sm:max-w-none sm:px-3.5 sm:text-sm">
-              {schoolName || portalName}
-            </span>
-          )}
         </div>
 
         {/* Center Pill Search (Desktop/Tablet) */}
@@ -240,17 +313,30 @@ export function NotebookShell({
             </div>
           )}
 
+          {/* Quick Light / Dark Theme Toggle */}
+          <button
+            type="button"
+            onClick={toggleDark}
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-gemini-muted transition hover:bg-gemini-hover hover:text-gemini-text"
+            title={dark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            aria-label={dark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+          >
+            <Icon name={dark ? 'light_mode' : 'dark_mode'} size={20} />
+          </button>
+
           {/* In-App Notification Bell */}
           <div className="relative">
             <button
               type="button"
               onClick={() => setOpenMenu((m) => (m === 'bell' ? null : 'bell'))}
-              className="relative flex h-9 w-9 items-center justify-center rounded-full text-gemini-muted transition hover:bg-gemini-hover"
+              className="relative flex h-9 w-9 items-center justify-center rounded-xl text-gemini-muted transition hover:bg-gemini-hover hover:text-gemini-text"
               aria-label="Notifications"
             >
               <Icon name="notifications" size={20} />
               {broadcasts.length > 0 && (
-                <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-gemini-primary" />
+                <span className="font-mono absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-[10px] font-bold text-white">
+                  {broadcasts.length > 9 ? '9+' : broadcasts.length}
+                </span>
               )}
             </button>
             {openMenu === 'bell' && (
@@ -275,66 +361,15 @@ export function NotebookShell({
             )}
           </div>
 
-          {/* Settings Dropdown */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setOpenMenu((m) => (m === 'settings' ? null : 'settings'))}
-              className="flex h-9 w-9 items-center justify-center rounded-full text-gemini-muted transition hover:bg-gemini-hover"
-              aria-label="Settings"
+          {isSuperAdmin && roleBadge !== 'Super Admin' && (
+            <Link
+              href="/super-admin"
+              className="inline-flex items-center gap-1 rounded-full border border-gemini-primary/40 bg-gemini-pill px-3 py-1 text-xs font-medium text-gemini-pillText transition hover:opacity-90"
             >
-              <Icon name="settings" size={20} />
-            </button>
-
-            {openMenu === 'settings' && (
-              <div className="absolute right-0 mt-2 w-64 rounded-3xl border border-gemini-border bg-gemini-elevated p-2 shadow-lg">
-                <button
-                  type="button"
-                  onClick={() => {
-                    toggleDark();
-                    setOpenMenu(null);
-                  }}
-                  className="flex w-full items-center justify-between rounded-2xl px-3 py-2.5 text-sm hover:bg-gemini-hover"
-                >
-                  <span className="flex items-center gap-3">
-                    <Icon name={dark ? 'light_mode' : 'dark_mode'} size={18} />
-                    <span>{dark ? 'Light mode' : 'Dark mode'}</span>
-                  </span>
-                  <Icon name="chevron_right" size={18} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUserSettingsOpen(true);
-                    setOpenMenu(null);
-                  }}
-                  className="flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-sm hover:bg-gemini-hover"
-                >
-                  <Icon name="tune" size={18} />
-                  <span>User Settings</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUsageModalOpen(true);
-                    setOpenMenu(null);
-                  }}
-                  className="flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-sm hover:bg-gemini-hover"
-                >
-                  <Icon name="donut_large" size={18} />
-                  <span>System Status</span>
-                </button>
-                <Link
-                  href="/kiosk"
-                  onClick={() => setOpenMenu(null)}
-                  className="flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-sm hover:bg-gemini-hover"
-                >
-                  <Icon name="qr_code_scanner" size={18} />
-                  <span>Open Front-Desk Kiosk</span>
-                </Link>
-              </div>
-            )}
-          </div>
+              <Icon name="arrow_back" size={14} />
+              <span>Super Admin</span>
+            </Link>
+          )}
 
           <span className="hidden rounded-lg border border-gemini-border bg-gemini-surface px-2.5 py-1 text-xs font-medium sm:inline-block">
             {roleBadge}
@@ -357,6 +392,32 @@ export function NotebookShell({
                   <div>{roleBadge}</div>
                 </div>
                 <div className="my-1 border-t border-gemini-border" />
+                {roleBadge !== 'Super Admin' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAcademyModalOpen(true);
+                      setOpenMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2 text-sm hover:bg-gemini-hover"
+                  >
+                    <Icon name="school" size={18} />
+                    <span>School Details</span>
+                  </button>
+                )}
+                {onOpenAcademySettings && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenAcademySettings();
+                      setOpenMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2 text-sm hover:bg-gemini-hover"
+                  >
+                    <Icon name="settings" size={18} />
+                    <span>Academy Settings</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -455,7 +516,10 @@ export function NotebookShell({
               </button>
             </div>
             {leftOpen ? (
-              <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-1.5">{leftRail}</div>
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pr-1.5">
+                <div className="flex-1">{leftRail}</div>
+                {leftFooter && <div className="mt-4 pt-2">{leftFooter}</div>}
+              </div>
             ) : (
               leftCollapsedItems && (
                 <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-1.5 overflow-y-auto overflow-x-hidden py-1">
@@ -487,7 +551,15 @@ export function NotebookShell({
 
         {/* Center Canvas */}
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-3xl border border-gemini-border bg-gemini-bg lg:min-h-0">
-          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3.5 sm:p-5 md:p-6">{children}</div>
+          <div
+            className={
+              flush
+                ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
+                : 'min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3.5 sm:p-5 md:p-6'
+            }
+          >
+            {children}
+          </div>
 
           {onPromptSubmit && (
             <form onSubmit={handlePrompt} className="px-3.5 pb-3.5 pt-2 sm:px-5 sm:pb-5 md:px-6 md:pb-6">
@@ -520,124 +592,39 @@ export function NotebookShell({
           )}
         </main>
 
-        {/* Desktop Right Studio Rail */}
-        {hasRightPanel && (
-          <aside
-            className={`hidden flex-col rounded-3xl bg-gemini-surface transition-all xl:flex xl:min-h-0 ${
-              rightOpen ? (studioColumns === 1 ? 'w-64 p-4' : 'w-80 p-4') : 'w-16 items-center p-2.5'
-            }`}
-          >
-            <div className={`mb-3 flex w-full shrink-0 items-center ${rightOpen ? 'justify-between' : 'justify-center'}`}>
-              {rightOpen && <h2 className="text-sm font-medium text-gemini-text">{rightTitle}</h2>}
-              <button
-                type="button"
-                onClick={() => {
-                  setRightOpen((v) => !v);
-                  setRailTooltip(null);
-                }}
-                onMouseEnter={(e) => {
-                  if (rightOpen) return;
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  setRailTooltip({
-                    label: `Expand ${rightTitle}`,
-                    top: rect.top + rect.height / 2,
-                    side: 'right',
-                    x: window.innerWidth - rect.left + 10,
-                  });
-                }}
-                onMouseLeave={() => setRailTooltip(null)}
-                className="flex h-8 w-8 items-center justify-center rounded-full text-gemini-muted hover:bg-gemini-hover"
-                aria-label="Toggle studio panel"
-              >
-                <Icon name="dock_to_left" size={18} />
-              </button>
+        {/* Desktop Right Quick Actions Rail (always collapsed, icon-only) */}
+        {hasRightPanel && studioActions && (
+          <aside className="hidden w-16 flex-col items-center rounded-3xl bg-gemini-surface p-2.5 xl:flex xl:min-h-0">
+            <div className="mb-3 flex h-8 w-full shrink-0 items-center justify-center text-gemini-primary" title={rightTitle}>
+              <Icon name="bolt" size={18} />
             </div>
-            {rightOpen ? (
-              <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overflow-x-hidden pr-1.5">
-                {rightBanner}
-                {studioActions && (
-                  <div className={studioColumns === 1 ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-2 gap-2.5'}>
-                    {studioActions.map((act) => (
-                      <button
-                        key={act.id}
-                        type="button"
-                        onClick={act.onClick}
-                        className={
-                          studioColumns === 1
-                            ? 'flex items-center justify-between gap-2.5 rounded-2xl border border-gemini-border bg-gemini-elevated px-3.5 py-2.5 text-left transition hover:bg-gemini-hover'
-                            : 'flex flex-col items-start gap-1.5 rounded-2xl border border-gemini-border bg-gemini-elevated p-3 text-left transition hover:bg-gemini-hover'
-                        }
-                      >
-                        {studioColumns === 1 ? (
-                          <>
-                            <span className="flex items-center gap-2.5">
-                              <Icon
-                                name={act.icon}
-                                size={18}
-                                className={act.iconColor || 'text-gemini-primary'}
-                              />
-                              <span className="text-xs font-medium text-gemini-text">{act.label}</span>
-                            </span>
-                            {act.badge && (
-                              <span className="rounded-full bg-gemini-pill px-2 py-0.5 text-[10px] font-medium text-gemini-pillText">
-                                {act.badge}
-                              </span>
-                            )}
-                          </>
-                        ) : (
-                          <>
-                            <div className="flex w-full items-center justify-between">
-                              <Icon
-                                name={act.icon}
-                                size={18}
-                                className={act.iconColor || 'text-gemini-primary'}
-                              />
-                              {act.badge && (
-                                <span className="rounded-full bg-gemini-pill px-2 py-0.5 text-[10px] font-medium text-gemini-pillText">
-                                  {act.badge}
-                                </span>
-                              )}
-                            </div>
-                            <span className="text-xs font-medium text-gemini-text">{act.label}</span>
-                          </>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {rightExtra}
-              </div>
-            ) : (
-              studioActions && (
-                <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto overflow-x-hidden py-1">
-                  {studioActions.map((act) => (
-                    <button
-                      key={act.id}
-                      type="button"
-                      onClick={act.onClick}
-                      onMouseEnter={(e) => {
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        setRailTooltip({
-                          label: act.label,
-                          top: rect.top + rect.height / 2,
-                          side: 'right',
-                          x: window.innerWidth - rect.left + 10,
-                        });
-                      }}
-                      onMouseLeave={() => setRailTooltip(null)}
-                      aria-label={act.label}
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-gemini-border bg-gemini-elevated transition hover:bg-gemini-hover"
-                    >
-                      <Icon
-                        name={act.icon}
-                        size={18}
-                        className={act.iconColor || 'text-gemini-primary'}
-                      />
-                    </button>
-                  ))}
-                </div>
-              )
-            )}
+            <div className="flex min-h-0 w-full flex-1 flex-col items-center gap-2 overflow-y-auto overflow-x-hidden py-1">
+              {studioActions.map((act) => (
+                <button
+                  key={act.id}
+                  type="button"
+                  onClick={act.onClick}
+                  onMouseEnter={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setRailTooltip({
+                      label: act.label,
+                      top: rect.top + rect.height / 2,
+                      side: 'right',
+                      x: window.innerWidth - rect.left + 10,
+                    });
+                  }}
+                  onMouseLeave={() => setRailTooltip(null)}
+                  aria-label={act.label}
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-gemini-border bg-gemini-elevated transition hover:bg-gemini-hover"
+                >
+                  <Icon
+                    name={act.icon}
+                    size={18}
+                    className={act.iconColor || 'text-gemini-primary'}
+                  />
+                </button>
+              ))}
+            </div>
           </aside>
         )}
       </div>
@@ -812,6 +799,82 @@ export function NotebookShell({
                   <div className="h-2 w-1/12 rounded-full bg-gemini-primary" />
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Academy / School Details Modal (visible in Teacher, Family/Student, Admin) */}
+      {academyModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-4xl bg-gemini-elevated p-6 shadow-xl">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full border border-gemini-border bg-gemini-surface">
+                  {schoolLogoUrl ? (
+                    <img src={schoolLogoUrl} alt={schoolName || 'School'} className="h-full w-full object-cover" />
+                  ) : (
+                    <Icon name="school" size={24} className="text-gemini-primary" />
+                  )}
+                </div>
+                <div>
+                  <h3 className="text-lg font-semibold">{academyInfo.schoolName || schoolName || portalName}</h3>
+                  <p className="text-xs text-gemini-muted">
+                    {academyInfo.branchName ? `${academyInfo.branchName} · ` : ''}
+                    {academyInfo.tagline || schoolTagline}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAcademyModalOpen(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-gemini-surface hover:bg-gemini-hover"
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+
+            <div className="mt-5 grid gap-3 sm:grid-cols-2">
+              <div className="rounded-2xl bg-gemini-surface p-3.5">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-gemini-muted">Principal / Owner</div>
+                <div className="mt-0.5 text-sm font-medium">{academyInfo.ownerName || '—'}</div>
+              </div>
+              <div className="rounded-2xl bg-gemini-surface p-3.5">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-gemini-muted">School Timings</div>
+                <div className="mt-0.5 text-sm font-medium">{academyInfo.schoolTimings || '—'}</div>
+              </div>
+              <div className="rounded-2xl bg-gemini-surface p-3.5">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-gemini-muted">Official Email</div>
+                <div className="mt-0.5 truncate text-sm font-medium">{academyInfo.email || '—'}</div>
+              </div>
+              <div className="rounded-2xl bg-gemini-surface p-3.5">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-gemini-muted">Contact Phone</div>
+                <div className="mt-0.5 text-sm font-medium">{academyInfo.phone || '—'}</div>
+              </div>
+              <div className="rounded-2xl bg-gemini-surface p-3.5">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-gemini-muted">Academic Year</div>
+                <div className="mt-0.5 text-sm font-medium">{academyInfo.academicYear || '—'}</div>
+              </div>
+              <div className="rounded-2xl bg-gemini-surface p-3.5">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-gemini-muted">Website</div>
+                <div className="mt-0.5 truncate text-sm font-medium">{academyInfo.website || '—'}</div>
+              </div>
+              <div className="rounded-2xl bg-gemini-surface p-3.5 sm:col-span-2">
+                <div className="text-[10px] font-medium uppercase tracking-wider text-gemini-muted">Address</div>
+                <div className="mt-0.5 text-sm font-medium">{academyInfo.address || '—'}</div>
+              </div>
+              {academyInfo.ownerSignatureUrl && (
+                <div className="rounded-2xl bg-gemini-surface p-3.5 sm:col-span-2">
+                  <div className="text-[10px] font-medium uppercase tracking-wider text-gemini-muted">
+                    Authorized Signature
+                  </div>
+                  <img
+                    src={academyInfo.ownerSignatureUrl}
+                    alt="Owner Signature"
+                    className="mt-1.5 max-h-14 w-auto rounded-lg bg-white px-2 py-1 object-contain"
+                  />
+                </div>
+              )}
             </div>
           </div>
         </div>

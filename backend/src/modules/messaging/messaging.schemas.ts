@@ -39,3 +39,7 @@ export const BroadcastSchema = z.object({
   channels: z.array(z.enum(['IN_APP', 'WEB_PUSH', 'FCM_PUSH'])).default(['IN_APP']),
   scheduled_at: z.string().optional(),
 });
+
+export const RescheduleBroadcastSchema = z.object({
+  scheduled_at: z.string().min(1),
+});

@@ -15,10 +15,27 @@ export const UpdateActivitySchema = z.object({
   data: z.record(z.unknown()),
 });
 
+const ALLOWED_CONTENT_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'application/pdf',
+] as const;
+
 export const MediaUploadUrlSchema = z.object({
-  filename: z.string().min(1),
+  filename: z.string().min(1).max(255),
   kind: z.enum(['PHOTO', 'VIDEO', 'DOCUMENT']).default('PHOTO'),
-  content_type: z.string().default('image/jpeg'),
+  content_type: z
+    .string()
+    .refine(
+      (val) => (ALLOWED_CONTENT_TYPES as readonly string[]).includes(val),
+      'Unsupported file content_type.',
+    )
+    .default('image/jpeg'),
 });
 
 export const MilestoneSchema = z.object({

@@ -6,7 +6,8 @@ import React, { useEffect, useState } from 'react';
 import { BroadcastComposer } from '../../components/BroadcastComposer';
 import { Icon } from '../../components/Icon';
 import { NotebookShell, StudioAction } from '../../components/NotebookShell';
-import { apiFetch, getSession } from '../../lib/api';
+import { StaffChatInbox } from '../../components/StaffChatInbox';
+import { apiFetch, getSession, uploadMediaFile } from '../../lib/api';
 
 type AdminTab =
   | 'overview'
@@ -153,6 +154,8 @@ export default function AdminPortalPage() {
   const [newExpenseAmount, setNewExpenseAmount] = useState('');
   const [modal, setModal] = useState<AdminModal>(null);
   const [actionToast, setActionToast] = useState<string | null>(null);
+  const [adminMsgTab, setAdminMsgTab] = useState<'chats' | 'broadcast'>('chats');
+  const [attendancePeriod, setAttendancePeriod] = useState<'week' | 'month' | 'term'>('week');
 
   const [localInquiries, setLocalInquiries] = useState(INITIAL_INQUIRIES);
   const [localInvoices, setLocalInvoices] = useState(INITIAL_INVOICES);
@@ -301,6 +304,85 @@ export default function AdminPortalPage() {
     retry: false,
   });
   const calendarEvents = calendarQuery.data?.events ?? [];
+
+  const settingsQuery = useQuery({
+    queryKey: ['admin-settings'],
+    queryFn: () =>
+      apiFetch<{
+        school_name: string;
+        branch_name: string;
+        currency: string;
+        timezone: string;
+        settings: {
+          logo_url: string;
+          tagline: string;
+          owner_name: string;
+          owner_signature_url: string;
+          email: string;
+          phone: string;
+          website: string;
+          address: string;
+          academic_year: string;
+          school_timings: string;
+          gst_registration_no: string;
+        };
+      }>('/admin/settings', { roleOverride: 'BRANCH_ADMIN' }),
+    enabled: authorized,
+    retry: false,
+  });
+
+  const [academyForm, setAcademyForm] = useState({
+    school_name: '',
+    branch_name: '',
+    currency: 'INR',
+    timezone: 'Asia/Kolkata',
+    logo_url: '',
+    tagline: 'Learn • Play • Grow',
+    owner_name: '',
+    owner_signature_url: '',
+    email: '',
+    phone: '',
+    website: '',
+    address: '',
+    academic_year: '2026-27',
+    school_timings: '08:30 AM – 01:30 PM',
+    gst_registration_no: '',
+  });
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [iconEditorSrc, setIconEditorSrc] = useState<string | null>(null);
+  const [imageEditorTarget, setImageEditorTarget] = useState<'icon' | 'signature'>('icon');
+  const [iconFit, setIconFit] = useState<'cover' | 'contain'>('cover');
+  const [iconZoom, setIconZoom] = useState(1);
+  const [iconOffsetX, setIconOffsetX] = useState(0);
+  const [iconOffsetY, setIconOffsetY] = useState(0);
+  const [uploadingIcon, setUploadingIcon] = useState(false);
+  const [savedAcademyForm, setSavedAcademyForm] = useState<typeof academyForm | null>(null);
+  const isAcademyDirty =
+    savedAcademyForm !== null && JSON.stringify(academyForm) !== JSON.stringify(savedAcademyForm);
+
+  useEffect(() => {
+    const data = settingsQuery.data;
+    if (!data) return;
+    const hydrated = {
+      school_name: data.school_name ?? '',
+      branch_name: data.branch_name ?? '',
+      currency: data.currency ?? 'INR',
+      timezone: data.timezone ?? 'Asia/Kolkata',
+      logo_url: data.settings?.logo_url ?? '',
+      tagline: data.settings?.tagline ?? 'Learn • Play • Grow',
+      owner_name: data.settings?.owner_name ?? '',
+      owner_signature_url: data.settings?.owner_signature_url ?? '',
+      email: data.settings?.email ?? '',
+      phone: data.settings?.phone ?? '',
+      website: data.settings?.website ?? '',
+      address: data.settings?.address ?? '',
+      academic_year: data.settings?.academic_year ?? '2026-27',
+      school_timings: data.settings?.school_timings ?? '08:30 AM – 01:30 PM',
+      gst_registration_no: data.settings?.gst_registration_no ?? '',
+    };
+    setAcademyForm(hydrated);
+    setSavedAcademyForm(hydrated);
+  }, [settingsQuery.data]);
 
   const inquiries = admissionsQuery.data?.applicants ?? localInquiries;
   const invoices = invoicesQuery.data?.items ?? localInvoices;
@@ -866,7 +948,7 @@ export default function AdminPortalPage() {
         setTab('billing');
       },
     },
-    { id: 'room', label: 'New Room', icon: 'meeting_room', onClick: () => setModal('room') },
+    { id: 'room', label: 'New Class', icon: 'meeting_room', onClick: () => setModal('room') },
     { id: 'admit', label: 'New Inquiry', icon: 'person_add', onClick: () => setModal('inquiry') },
     { id: 'charge', label: 'Add Charge', icon: 'receipt_long', onClick: () => setModal('charge') },
     { id: 'staff', label: 'Add Staff', icon: 'badge', onClick: () => setModal('staff') },
@@ -876,7 +958,7 @@ export default function AdminPortalPage() {
   const mySchoolItems: Array<{ id: AdminTab; label: string; badge?: string; count?: number }> = [
     { id: 'students', label: 'Students', count: studentsList.length },
     { id: 'parents', label: 'Parents', count: studentsList.reduce((acc, s) => acc + s.parents.length, 0) },
-    { id: 'rooms', label: 'Rooms', count: roomsList.length },
+    { id: 'rooms', label: 'Classes', count: roomsList.length },
     { id: 'programs', label: 'Programs', count: roomsList.length },
     { id: 'calendar', label: 'Calendar' },
     { id: 'schedules', label: 'Schedules', badge: 'Plus' },
@@ -921,6 +1003,7 @@ export default function AdminPortalPage() {
     <NotebookShell
       portalName="Admin Portal"
       roleBadge="Admin"
+      onOpenAcademySettings={() => setTab('settings')}
       searchPlaceholder="Search rooms, students, or invoices..."
       searchValue={search}
       onSearchChange={setSearch}
@@ -930,7 +1013,7 @@ export default function AdminPortalPage() {
         { id: 'overview', label: 'Home', icon: 'home', active: tab === 'overview', onClick: () => setTab('overview') },
         { id: 'students', label: 'Students', icon: 'child_care', active: tab === 'students', onClick: () => setTab('students') },
         { id: 'parents', label: 'Parents', icon: 'family_restroom', active: tab === 'parents', onClick: () => setTab('parents') },
-        { id: 'rooms', label: 'Rooms', icon: 'meeting_room', active: tab === 'rooms', onClick: () => setTab('rooms') },
+        { id: 'rooms', label: 'Classes', icon: 'meeting_room', active: tab === 'rooms', onClick: () => setTab('rooms') },
         { id: 'programs', label: 'Programs', icon: 'school', active: tab === 'programs', onClick: () => setTab('programs') },
         { id: 'calendar', label: 'Calendar', icon: 'calendar_month', active: tab === 'calendar', onClick: () => setTab('calendar') },
         { id: 'schedules', label: 'Schedules', icon: 'schedule', active: tab === 'schedules', onClick: () => setTab('schedules') },
@@ -949,6 +1032,37 @@ export default function AdminPortalPage() {
       ]}
       rightTitle="Quick Actions"
       studioActions={studioActions}
+      leftFooter={
+        <div className="relative overflow-hidden rounded-2xl border border-gemini-border bg-gradient-to-br from-purple-500/10 via-indigo-500/5 to-purple-500/15 p-4">
+          <div className="mb-1.5 flex items-center gap-1.5">
+            <span className="text-sm text-amber-400">⭐</span>
+            <span className="text-xs font-semibold leading-tight text-gemini-text">
+              Build a brighter
+              <br />
+              future together 💜
+            </span>
+          </div>
+          <div className="flex justify-center py-1">
+            <svg viewBox="0 0 100 45" className="h-12 w-24" aria-hidden="true">
+              <path d="M 10 40 A 40 40 0 0 1 90 40" stroke="#f43f5e" strokeWidth="4.5" fill="none" strokeLinecap="round" />
+              <path d="M 18 40 A 32 32 0 0 1 82 40" stroke="#f97316" strokeWidth="4.5" fill="none" strokeLinecap="round" />
+              <path d="M 26 40 A 24 24 0 0 1 74 40" stroke="#fbbf24" strokeWidth="4.5" fill="none" strokeLinecap="round" />
+              <path d="M 34 40 A 16 16 0 0 1 66 40" stroke="#34d399" strokeWidth="4.5" fill="none" strokeLinecap="round" />
+              <path d="M 42 40 A 8 8 0 0 1 58 40" stroke="#60a5fa" strokeWidth="4.5" fill="none" strokeLinecap="round" />
+              <ellipse cx="20" cy="38" rx="8" ry="5" fill="#ffffff" opacity="0.9" />
+              <ellipse cx="80" cy="38" rx="8" ry="5" fill="#ffffff" opacity="0.9" />
+            </svg>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTab('settings')}
+            className="mt-2 flex w-full items-center justify-center gap-1 rounded-xl border border-gemini-border bg-gemini-elevated px-3 py-2 text-xs font-bold text-gemini-primary shadow-sm transition-all hover:bg-gemini-hover"
+          >
+            <span>View School Profile</span>
+            <Icon name="arrow_forward" size={14} />
+          </button>
+        </div>
+      }
       rightBanner={
         <div className="rounded-2xl bg-violet-50 p-3.5 text-xs text-violet-950 dark:bg-violet-950/50 dark:text-violet-100">
           <div className="font-medium">Main Campus</div>
@@ -1522,65 +1636,243 @@ export default function AdminPortalPage() {
         </div>
       ) : (
         <>
-      {tab === 'overview' && (
+      {tab === 'overview' && (() => {
+        const sessionName = getSession().fullName;
+        const firstName = sessionName ? sessionName.split(/\s+/)[0] : 'Admin';
+        const paidMinor = invoices
+          .filter((inv) => inv.status.toLowerCase() === 'paid' || collectedInvoiceIds.includes(inv.id))
+          .reduce((acc, inv) => acc + (inv.total_minor || 0), 0);
+        const pendingMinor = invoices
+          .filter((inv) => inv.status.toLowerCase() !== 'paid' && !collectedInvoiceIds.includes(inv.id))
+          .reduce((acc, inv) => acc + (inv.total_minor || 0), 0);
+        const totalFeeMinor = paidMinor + pendingMinor;
+        const feePct = totalFeeMinor > 0 ? Math.round((paidMinor / totalFeeMinor) * 100) : 78;
+        const collectedInr = totalFeeMinor > 0 ? Math.round(paidMinor / 100) : 93600;
+        const pendingInr = totalFeeMinor > 0 ? Math.round(pendingMinor / 100) : 26400;
+
+        const periodStats =
+          attendancePeriod === 'week'
+            ? { pct: 96, present: Math.max(studentsList.length - 1, 0) || 238, absent: studentsList.length > 0 ? 1 : 8, leave: 0, bars: [94, 98, 92, 95, 97] }
+            : attendancePeriod === 'month'
+              ? { pct: 94, present: Math.max(studentsList.length - 2, 0) || 233, absent: studentsList.length > 0 ? 1 : 10, leave: 1, bars: [91, 95, 93, 96, 95] }
+              : { pct: 95, present: Math.max(studentsList.length - 1, 0) || 235, absent: studentsList.length > 0 ? 1 : 9, leave: 0, bars: [93, 96, 94, 97, 95] };
+
+        const avatarPalettes = [
+          { ring: 'ring-blue-300 dark:ring-blue-700', bg: '#fde68a', hair: '#1e293b' },
+          { ring: 'ring-pink-300 dark:ring-pink-700', bg: '#fce7f3', hair: '#312e81' },
+          { ring: 'ring-emerald-300 dark:ring-emerald-700', bg: '#d1fae5', hair: '#78350f' },
+          { ring: 'ring-purple-300 dark:ring-purple-700', bg: '#ede9fe', hair: '#0f172a' },
+          { ring: 'ring-indigo-300 dark:ring-indigo-700', bg: '#e0e7ff', hair: '#1e3a8a' },
+        ];
+
+        const upcomingList =
+          calendarEvents.length > 0
+            ? calendarEvents.slice(0, 3).map((ev, idx) => {
+                const d = new Date(ev.date);
+                const day = Number.isNaN(d.getTime()) ? '10' : String(d.getDate()).padStart(2, '0');
+                const month = Number.isNaN(d.getTime()) ? 'Dec' : d.toLocaleString('en-US', { month: 'short' });
+                const tones = [
+                  { box: 'bg-purple-100 dark:bg-purple-950/60', num: 'text-purple-700 dark:text-purple-300', mo: 'text-purple-600', iconBg: 'bg-rose-100 dark:bg-rose-950/50', emoji: '🎭' },
+                  { box: 'bg-emerald-100 dark:bg-emerald-950/60', num: 'text-emerald-700 dark:text-emerald-300', mo: 'text-emerald-600', iconBg: 'bg-emerald-100 dark:bg-emerald-950/50', emoji: '👨‍👩‍👧' },
+                  { box: 'bg-amber-100 dark:bg-amber-950/60', num: 'text-amber-700 dark:text-amber-300', mo: 'text-amber-600', iconBg: 'bg-sky-100 dark:bg-sky-950/50', emoji: '⛄' },
+                ][idx % 3];
+                return { id: ev.id, day, month, title: ev.title, subtitle: ev.description || ev.category, ...tones };
+              })
+            : [
+                { id: 'ev-1', day: '10', month: 'Dec', title: 'Annual Day Rehearsal', subtitle: 'In School Auditorium', box: 'bg-purple-100 dark:bg-purple-950/60', num: 'text-purple-700 dark:text-purple-300', mo: 'text-purple-600', iconBg: 'bg-rose-100 dark:bg-rose-950/50', emoji: '🎭' },
+                { id: 'ev-2', day: '12', month: 'Dec', title: 'Parent-Teacher Meeting', subtitle: '10:00 AM – 12:00 PM', box: 'bg-emerald-100 dark:bg-emerald-950/60', num: 'text-emerald-700 dark:text-emerald-300', mo: 'text-emerald-600', iconBg: 'bg-emerald-100 dark:bg-emerald-950/50', emoji: '👨‍👩‍👧' },
+                { id: 'ev-3', day: '15', month: 'Dec', title: 'Winter Fun Day', subtitle: 'Outdoor Activities', box: 'bg-amber-100 dark:bg-amber-950/60', num: 'text-amber-700 dark:text-amber-300', mo: 'text-amber-600', iconBg: 'bg-sky-100 dark:bg-sky-950/50', emoji: '⛄' },
+              ];
+
+        return (
         <div className="space-y-6">
-          <div>
-            <h1 className="google-sans-flex text-2xl font-normal">School Home</h1>
-            <p className="mt-1 text-sm text-gemini-muted">
-              Students, classrooms, and staff overview for your school.
-            </p>
+          {/* Clean Hero Greeting */}
+          <div className="hero-banner-gradient flex flex-col justify-between gap-4 rounded-3xl border border-gemini-border/50 p-6 sm:flex-row sm:items-center">
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-800 dark:text-white">
+                Good Morning, {firstName} ☀️
+              </h1>
+              <p className="mt-1 text-sm text-slate-600 dark:text-purple-100/80">
+                Here&apos;s a simple overview of your school today.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setModal('student')}
+                className="bg-gemini-pill inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:opacity-95"
+              >
+                <Icon name="person_add" size={16} />
+                <span>Add Student</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('schedules')}
+                className="inline-flex items-center gap-1.5 rounded-full border border-gemini-border bg-gemini-elevated px-4 py-2.5 text-xs font-semibold text-gemini-text transition hover:bg-gemini-hover"
+              >
+                <span>Schedule</span>
+                <Icon name="arrow_forward" size={15} />
+              </button>
+            </div>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-3">
+          {/* 3 Clean Stat Cards */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <button
               type="button"
               onClick={() => {
                 setSelectedStudentId(null);
                 setTab('students');
               }}
-              className="rounded-3xl bg-gemini-surface p-5 text-left transition hover:bg-gemini-hover"
+              className="stat-card-gradient-purple flex items-center justify-between rounded-3xl border border-gemini-border p-5 text-left transition hover:border-gemini-primary"
             >
-              <div className="flex items-center justify-between text-xs text-gemini-muted">
-                <span>Students</span>
-                <Icon name="child_care" size={18} className="text-gemini-primary" />
+              <div>
+                <div className="text-xs font-semibold text-gemini-muted">Total Students</div>
+                <div className="mt-1.5 font-mono text-3xl font-bold text-gemini-text">
+                  {studentsList.length}
+                </div>
               </div>
-              <div className="mt-2 font-mono text-3xl font-medium">{studentsList.length}</div>
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-purple-500/15 text-purple-600 dark:text-purple-300">
+                <Icon name="diversity_1" size={22} />
+              </div>
             </button>
+
             <button
               type="button"
               onClick={() => setTab('workforce')}
-              className="rounded-3xl bg-gemini-surface p-5 text-left transition hover:bg-gemini-hover"
+              className="stat-card-gradient-green flex items-center justify-between rounded-3xl border border-gemini-border p-5 text-left transition hover:border-gemini-primary"
             >
-              <div className="flex items-center justify-between text-xs text-gemini-muted">
-                <span>Teachers / Staff</span>
-                <Icon name="badge" size={18} className="text-gemini-primary" />
+              <div>
+                <div className="text-xs font-semibold text-gemini-muted">Teachers &amp; Staff</div>
+                <div className="mt-1.5 font-mono text-3xl font-bold text-gemini-text">
+                  {localStaff.length}
+                </div>
               </div>
-              <div className="mt-2 font-mono text-3xl font-medium">{localStaff.length}</div>
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
+                <Icon name="school" size={22} />
+              </div>
             </button>
+
             <button
               type="button"
-              onClick={() => setTab('parents')}
-              className="rounded-3xl bg-gemini-surface p-5 text-left transition hover:bg-gemini-hover"
+              onClick={() => setTab('billing')}
+              className="stat-card-gradient-amber flex items-center justify-between rounded-3xl border border-gemini-border p-5 text-left transition hover:border-gemini-primary"
             >
-              <div className="flex items-center justify-between text-xs text-gemini-muted">
-                <span>Parents</span>
-                <Icon name="family_restroom" size={18} className="text-gemini-primary" />
+              <div>
+                <div className="text-xs font-semibold text-gemini-muted">Fee Collection</div>
+                <div className="mt-1.5 font-mono text-3xl font-bold text-gemini-text">
+                  {feePct}%
+                </div>
               </div>
-              <div className="mt-2 font-mono text-3xl font-medium">
-                {studentsList.reduce((acc, s) => acc + s.parents.length, 0)}
+              <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-300">
+                <Icon name="payments" size={22} />
               </div>
             </button>
           </div>
 
+          {/* 2-Column Clean Summary Row */}
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            {/* Quick Actions */}
+            <div className="rounded-3xl border border-gemini-border bg-gemini-elevated p-5">
+              <div className="mb-4 flex items-center justify-between">
+                <h2 className="text-sm font-bold text-gemini-text">Quick Actions</h2>
+                <Icon name="bolt" size={18} className="text-gemini-primary" />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setModal('student')}
+                  className="flex items-center gap-3 rounded-2xl border border-gemini-border bg-gemini-surface p-3.5 text-left transition hover:bg-gemini-hover"
+                >
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-500/15 text-blue-600 dark:text-blue-400">
+                    <Icon name="person_add" size={18} />
+                  </div>
+                  <span className="text-xs font-semibold text-gemini-text">Add Student</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTab('rooms')}
+                  className="flex items-center gap-3 rounded-2xl border border-gemini-border bg-gemini-surface p-3.5 text-left transition hover:bg-gemini-hover"
+                >
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                    <Icon name="meeting_room" size={18} />
+                  </div>
+                  <span className="text-xs font-semibold text-gemini-text">View Classes</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTab('reports')}
+                  className="flex items-center gap-3 rounded-2xl border border-gemini-border bg-gemini-surface p-3.5 text-left transition hover:bg-gemini-hover"
+                >
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                    <Icon name="bar_chart" size={18} />
+                  </div>
+                  <span className="text-xs font-semibold text-gemini-text">Reports</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setTab('broadcast')}
+                  className="flex items-center gap-3 rounded-2xl border border-gemini-border bg-gemini-surface p-3.5 text-left transition hover:bg-gemini-hover"
+                >
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-purple-500/15 text-purple-600 dark:text-purple-400">
+                    <Icon name="send" size={18} />
+                  </div>
+                  <span className="text-xs font-semibold text-gemini-text">Send Notice</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Upcoming Events */}
+            <div className="rounded-3xl border border-gemini-border bg-gemini-elevated p-5">
+              <div className="mb-4 flex items-center justify-between">
+                <h2 className="text-sm font-bold text-gemini-text">Upcoming Events</h2>
+                <button
+                  type="button"
+                  onClick={() => setTab('calendar')}
+                  className="flex items-center gap-1 text-xs font-semibold text-gemini-primary hover:underline"
+                >
+                  <span>View All</span>
+                  <Icon name="arrow_forward" size={14} />
+                </button>
+              </div>
+              <div className="space-y-2.5">
+                {upcomingList.map((ev) => (
+                  <button
+                    key={ev.id}
+                    type="button"
+                    onClick={() => setTab('calendar')}
+                    className="flex w-full items-center justify-between rounded-2xl bg-gemini-surface px-3.5 py-2.5 text-left transition hover:bg-gemini-hover"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className={`flex h-10 w-10 shrink-0 flex-col items-center justify-center rounded-xl ${ev.box}`}>
+                        <span className={`font-mono text-xs font-bold leading-none ${ev.num}`}>{ev.day}</span>
+                        <span className={`text-[9px] font-bold uppercase ${ev.mo}`}>{ev.month}</span>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-semibold text-gemini-text">{ev.title}</div>
+                        <div className="truncate text-[11px] text-gemini-muted">{ev.subtitle}</div>
+                      </div>
+                    </div>
+                    <Icon name="chevron_right" size={18} className="shrink-0 text-gemini-muted" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Classes & Class Codes */}
           <div className="space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-medium text-gemini-muted">Rooms & Room Codes</h2>
+              <h2 className="text-sm font-medium text-gemini-muted">Classes &amp; Class Codes</h2>
               <button
                 type="button"
                 onClick={() => setModal('room')}
                 className="rounded-full bg-gemini-surface px-3 py-1 text-xs font-medium hover:bg-gemini-hover"
               >
-                + New Room
+                + New Class
               </button>
             </div>
             {roomsList.length > 0 && (
@@ -1652,7 +1944,8 @@ export default function AdminPortalPage() {
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {tab === 'students' && (
         selectedStudent ? (
@@ -1683,10 +1976,18 @@ export default function AdminPortalPage() {
                   </span>
                 </div>
                 <p className="text-xs text-gemini-muted">
-                  DOB: {selectedStudent.dob} · Room:{' '}
-                  {selectedStudent.room
-                    ? `${selectedStudent.room.name}${selectedStudent.room.class_code ? ` (${selectedStudent.room.class_code})` : ''}`
-                    : 'Unassigned'}
+                  School:{' '}
+                  <span className="font-medium text-gemini-text">
+                    {settingsQuery.data?.school_name || 'Xorbay Play'}
+                    {settingsQuery.data?.branch_name ? ` (${settingsQuery.data.branch_name})` : ''}
+                  </span>{' '}
+                  · Class / Room:{' '}
+                  <span className="font-medium text-gemini-text">
+                    {selectedStudent.room
+                      ? `${selectedStudent.room.name}${selectedStudent.room.class_code ? ` (${selectedStudent.room.class_code})` : ''}`
+                      : 'Unassigned'}
+                  </span>{' '}
+                  · DOB: {selectedStudent.dob}
                 </p>
               </div>
             </div>
@@ -1734,9 +2035,16 @@ export default function AdminPortalPage() {
             {studentSection === 'profile' && (
               <div className="rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-5">
                 <h2 className="text-sm font-medium">Student Details, Interests & Hobbies</h2>
-                  <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <div className="mt-3 grid gap-3 sm:grid-cols-3">
                     <div>
-                      <label className="mb-1 block text-xs text-gemini-muted">Assigned Room</label>
+                      <label className="mb-1 block text-xs text-gemini-muted">Play School</label>
+                      <div className="w-full rounded-2xl border border-gemini-border bg-gemini-surface px-3 py-2 text-sm font-medium text-gemini-text">
+                        {settingsQuery.data?.school_name || 'Xorbay Play'}
+                        {settingsQuery.data?.branch_name ? ` · ${settingsQuery.data.branch_name}` : ''}
+                      </div>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs text-gemini-muted">Assigned Class / Room</label>
                       <select
                         value={panelRoomId}
                         onChange={(e) => setPanelRoomId(e.target.value)}
@@ -2723,7 +3031,48 @@ export default function AdminPortalPage() {
       )}
 
       {tab === 'broadcast' && (
-        <BroadcastComposer roleScope="ADMIN" onSent={(msg) => notify(msg)} />
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="google-sans-flex text-2xl font-normal">Messaging</h1>
+              <p className="text-xs text-gemini-muted">
+                Admin parent chats are separate from Teacher / Staff chats.
+              </p>
+            </div>
+            <div className="flex gap-1.5 rounded-full bg-gemini-surface p-1">
+              <button
+                type="button"
+                onClick={() => setAdminMsgTab('chats')}
+                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+                  adminMsgTab === 'chats'
+                    ? 'bg-gemini-pill text-gemini-pillText shadow-sm'
+                    : 'text-gemini-muted hover:text-gemini-text'
+                }`}
+              >
+                Parent Chats
+              </button>
+              <button
+                type="button"
+                onClick={() => setAdminMsgTab('broadcast')}
+                className={`rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+                  adminMsgTab === 'broadcast'
+                    ? 'bg-gemini-pill text-gemini-pillText shadow-sm'
+                    : 'text-gemini-muted hover:text-gemini-text'
+                }`}
+              >
+                Broadcast
+              </button>
+            </div>
+          </div>
+
+          {adminMsgTab === 'chats' ? (
+            <div className="flex h-[calc(100vh-14rem)] min-h-[460px] overflow-hidden rounded-3xl border border-gemini-border">
+              <StaffChatInbox mode="ADMIN" searchQuery={search} />
+            </div>
+          ) : (
+            <BroadcastComposer roleScope="ADMIN" onSent={(msg) => notify(msg)} />
+          )}
+        </div>
       )}
 
       {tab === 'incidents' && (
@@ -2896,7 +3245,7 @@ export default function AdminPortalPage() {
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h1 className="google-sans-flex text-2xl font-normal">Rooms</h1>
+              <h1 className="google-sans-flex text-2xl font-normal">Classes</h1>
             </div>
             <button
               type="button"
@@ -2904,7 +3253,7 @@ export default function AdminPortalPage() {
               className="inline-flex items-center gap-1.5 rounded-full bg-gemini-pill px-4 py-2 text-sm font-medium text-gemini-pillText"
             >
               <Icon name="add" size={18} />
-              <span>New Room</span>
+              <span>New Class</span>
             </button>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -2977,23 +3326,39 @@ export default function AdminPortalPage() {
 
       {tab === 'programs' && (
         <div className="space-y-4">
-          <h1 className="google-sans-flex text-2xl font-normal">Programs</h1>
+          <div className="flex items-center justify-between">
+            <h1 className="google-sans-flex text-2xl font-normal">Programs</h1>
+            <button
+              type="button"
+              onClick={() => setModal('room')}
+              className="rounded-full bg-gemini-surface px-3.5 py-1.5 text-xs font-medium hover:bg-gemini-hover"
+            >
+              + New Program
+            </button>
+          </div>
           <div className="grid gap-3 sm:grid-cols-2">
             {roomsList.map((r) => (
-              <div
+              <button
                 key={r.id}
-                className="rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-5"
+                type="button"
+                onClick={() => openRoomPanel(r)}
+                className="w-full cursor-pointer rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-5 text-left transition hover:border-gemini-primary hover:bg-gemini-hover"
               >
                 <div className="flex items-center justify-between">
-                  <div className="font-medium">{r.name} Program</div>
+                  <div className="font-medium text-gemini-text">{r.name} Program</div>
                   <span className="rounded-full bg-gemini-pill px-3 py-0.5 text-xs text-gemini-pillText">
                     {r.age_band}
                   </span>
                 </div>
-                <div className="mt-2 text-xs text-gemini-muted">
-                  Ratio 1:{r.max_ratio} · {r.fee_items?.length ?? 0} curriculum/activity fee items
+                <div className="mt-2 flex items-center justify-between text-xs text-gemini-muted">
+                  <span>
+                    Ratio 1:{r.max_ratio} · {r.fee_items?.length ?? 0} curriculum/activity fee items
+                  </span>
+                  <span className="inline-flex items-center gap-0.5 font-medium text-gemini-primary">
+                    Open <Icon name="chevron_right" size={16} />
+                  </span>
                 </div>
-              </div>
+              </button>
             ))}
           </div>
         </div>
@@ -3240,11 +3605,11 @@ export default function AdminPortalPage() {
           </div>
           <div className="space-y-2.5">
             {[
-              { time: '08:30 – 09:15', block: 'Morning Arrival & Wellness Check', room: 'All Rooms' },
+              { time: '08:30 – 09:15', block: 'Morning Arrival & Wellness Check', room: 'All Classes' },
               { time: '09:15 – 10:15', block: `Circle Time & Phonics (${scheduleDay})`, room: 'LKG / UKG' },
-              { time: '10:15 – 10:45', block: 'Healthy Fruit Snack & Hydration', room: 'All Rooms' },
+              { time: '10:15 – 10:45', block: 'Healthy Fruit Snack & Hydration', room: 'All Classes' },
               { time: '10:45 – 12:00', block: 'Sensory Play & Outdoor Gross Motor', room: 'Playful / Dorma' },
-              { time: '12:00 – 13:30', block: 'Warm Lunch & Quiet Rest Time', room: 'All Rooms' },
+              { time: '12:00 – 13:30', block: 'Warm Lunch & Quiet Rest Time', room: 'All Classes' },
             ].map((slot) => (
               <div
                 key={slot.time}
@@ -3286,18 +3651,324 @@ export default function AdminPortalPage() {
       )}
 
       {tab === 'settings' && (
-        <div className="space-y-4">
-          <h1 className="google-sans-flex text-2xl font-normal">School Settings</h1>
-          <div className="rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-5 text-sm">
-            <div className="font-medium">Main Campus Configuration</div>
-            <div className="mt-2 space-y-1.5 text-xs text-gemini-muted">
-              <div>Active Classrooms: {roomsList.length}</div>
-              <div>Enrolled Students: {studentsList.length}</div>
-              <div>Active Staff: {localStaff.length}</div>
-              <div>Currency: INR</div>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setSavingSettings(true);
+            try {
+              await apiFetch('/admin/settings', {
+                method: 'PATCH',
+                roleOverride: 'BRANCH_ADMIN',
+                body: JSON.stringify(academyForm),
+              });
+              await settingsQuery.refetch();
+              setSavedAcademyForm(academyForm);
+              notify('Play School & Academy settings saved.');
+            } catch {
+              notify('Could not save settings.');
+            } finally {
+              setSavingSettings(false);
+            }
+          }}
+          className="space-y-5"
+        >
+          <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 border-b border-gemini-border/60 bg-gemini-elevated/95 py-2.5 backdrop-blur-sm">
+            <h1 className="google-sans-flex text-2xl font-normal">Play School &amp; Academy Settings</h1>
+            <button
+              type="submit"
+              disabled={!isAcademyDirty || savingSettings}
+              className="bg-gemini-pill inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Icon name="save" size={16} />
+              <span>{savingSettings ? 'Saving...' : 'Save Settings'}</span>
+            </button>
+          </div>
+
+          {/* 1. Play School Icon & Branding */}
+          <div className="rounded-3xl border border-gemini-border bg-gemini-elevated p-5 shadow-sm">
+            <h2 className="mb-4 text-sm font-bold text-gemini-text">Play School Icon &amp; Branding</h2>
+            <div className="space-y-4">
+              <div className="flex items-center gap-4">
+                <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-full border border-gemini-border bg-gemini-surface">
+                  {academyForm.logo_url ? (
+                    <img
+                      src={academyForm.logo_url}
+                      alt="Play School Icon"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <Icon name="school" size={28} className="text-gemini-primary" />
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-gemini-surface px-4 py-2 text-xs font-semibold text-gemini-text hover:bg-gemini-hover">
+                    <Icon name="upload" size={15} />
+                    <span>Upload School Icon</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        e.target.value = '';
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          if (typeof reader.result === 'string') {
+                            setImageEditorTarget('icon');
+                            setIconFit('cover');
+                            setIconZoom(1);
+                            setIconOffsetX(0);
+                            setIconOffsetY(0);
+                            setIconEditorSrc(reader.result);
+                          }
+                        };
+                        reader.readAsDataURL(file);
+                      }}
+                    />
+                  </label>
+                  {academyForm.logo_url && (
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setImageEditorTarget('icon');
+                          setIconFit('cover');
+                          setIconZoom(1);
+                          setIconOffsetX(0);
+                          setIconOffsetY(0);
+                          setIconEditorSrc(academyForm.logo_url);
+                        }}
+                        className="text-[11px] font-medium text-gemini-primary hover:underline"
+                      >
+                        Edit / Fit icon
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAcademyForm((prev) => ({ ...prev, logo_url: '' }))}
+                        className="text-[11px] font-medium text-allergy hover:underline"
+                      >
+                        Remove icon
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-gemini-muted">Play School Name</label>
+                  <input
+                    value={academyForm.school_name}
+                    onChange={(e) => setAcademyForm({ ...academyForm, school_name: e.target.value })}
+                    placeholder="Rainbow Nest"
+                    className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3.5 py-2 text-sm focus:border-gemini-primary focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-gemini-muted">Campus / Branch Name</label>
+                  <input
+                    value={academyForm.branch_name}
+                    onChange={(e) => setAcademyForm({ ...academyForm, branch_name: e.target.value })}
+                    placeholder="Main Campus"
+                    className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3.5 py-2 text-sm focus:border-gemini-primary focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-gemini-muted">Tagline</label>
+                  <input
+                    value={academyForm.tagline}
+                    onChange={(e) => setAcademyForm({ ...academyForm, tagline: e.target.value })}
+                    placeholder="Learn • Play • Grow"
+                    className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3.5 py-2 text-sm focus:border-gemini-primary focus:outline-none"
+                  />
+                </div>
+              </div>
             </div>
           </div>
-        </div>
+
+          {/* 2. Owner Name & Digital Signature */}
+          <div className="rounded-3xl border border-gemini-border bg-gemini-elevated p-5 shadow-sm">
+            <h2 className="mb-4 text-sm font-bold text-gemini-text">Owner / Principal &amp; Signature</h2>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gemini-muted">
+                  Academy Owner / Principal Name
+                </label>
+                <input
+                  value={academyForm.owner_name}
+                  onChange={(e) => setAcademyForm({ ...academyForm, owner_name: e.target.value })}
+                  placeholder="e.g. Priya Sharma"
+                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3.5 py-2.5 text-sm focus:border-gemini-primary focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gemini-muted">
+                  Owner Digital Signature (for receipts &amp; reports)
+                </label>
+                <div className="flex items-center gap-3">
+                  <div className="flex h-14 w-36 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-dashed border-gemini-border bg-gemini-surfaceAlt px-2">
+                    {academyForm.owner_signature_url ? (
+                      <img
+                        src={academyForm.owner_signature_url}
+                        alt="Owner Signature"
+                        className="max-h-12 w-auto object-contain"
+                      />
+                    ) : (
+                      <span className="text-[11px] text-gemini-muted">No signature</span>
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-gemini-surface px-3.5 py-1.5 text-xs font-semibold hover:bg-gemini-hover">
+                      <Icon name="draw" size={15} />
+                      <span>Upload Signature</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          e.target.value = '';
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            if (typeof reader.result === 'string') {
+                              setImageEditorTarget('signature');
+                              setIconFit('contain');
+                              setIconZoom(1);
+                              setIconOffsetX(0);
+                              setIconOffsetY(0);
+                              setIconEditorSrc(reader.result);
+                            }
+                          };
+                          reader.readAsDataURL(file);
+                        }}
+                      />
+                    </label>
+                    {academyForm.owner_signature_url && (
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setImageEditorTarget('signature');
+                            setIconFit('contain');
+                            setIconZoom(1);
+                            setIconOffsetX(0);
+                            setIconOffsetY(0);
+                            setIconEditorSrc(academyForm.owner_signature_url);
+                          }}
+                          className="text-[11px] font-medium text-gemini-primary hover:underline"
+                        >
+                          Edit / Fit signature
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAcademyForm((prev) => ({ ...prev, owner_signature_url: '' }))
+                          }
+                          className="text-[11px] text-allergy hover:underline"
+                        >
+                          Clear signature
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 3. Contact, Timings & Registration */}
+          <div className="rounded-3xl border border-gemini-border bg-gemini-elevated p-5 shadow-sm">
+            <h2 className="mb-4 text-sm font-bold text-gemini-text">Academy Contact &amp; Operations</h2>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gemini-muted">Official Email</label>
+                <input
+                  type="email"
+                  value={academyForm.email}
+                  onChange={(e) => setAcademyForm({ ...academyForm, email: e.target.value })}
+                  placeholder="hello@rainbownest.in"
+                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3.5 py-2 text-sm focus:border-gemini-primary focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gemini-muted">Contact Phone</label>
+                <input
+                  value={academyForm.phone}
+                  onChange={(e) => setAcademyForm({ ...academyForm, phone: e.target.value })}
+                  placeholder="+91 98765 43210"
+                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3.5 py-2 font-mono text-sm focus:border-gemini-primary focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gemini-muted">Website</label>
+                <input
+                  value={academyForm.website}
+                  onChange={(e) => setAcademyForm({ ...academyForm, website: e.target.value })}
+                  placeholder="https://rainbownest.in"
+                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3.5 py-2 text-sm focus:border-gemini-primary focus:outline-none"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="mb-1 block text-xs font-medium text-gemini-muted">School Address</label>
+                <input
+                  value={academyForm.address}
+                  onChange={(e) => setAcademyForm({ ...academyForm, address: e.target.value })}
+                  placeholder="123 Sunshine Lane, Indiranagar, Bengaluru"
+                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3.5 py-2 text-sm focus:border-gemini-primary focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gemini-muted">Academic Year</label>
+                <input
+                  value={academyForm.academic_year}
+                  onChange={(e) => setAcademyForm({ ...academyForm, academic_year: e.target.value })}
+                  placeholder="2026-27"
+                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3.5 py-2 font-mono text-sm focus:border-gemini-primary focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gemini-muted">School Timings</label>
+                <input
+                  value={academyForm.school_timings}
+                  onChange={(e) => setAcademyForm({ ...academyForm, school_timings: e.target.value })}
+                  placeholder="08:30 AM – 01:30 PM"
+                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3.5 py-2 text-sm focus:border-gemini-primary focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gemini-muted">GST / Registration No.</label>
+                <input
+                  value={academyForm.gst_registration_no}
+                  onChange={(e) => setAcademyForm({ ...academyForm, gst_registration_no: e.target.value })}
+                  placeholder="29ABCDE1234F1Z5"
+                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3.5 py-2 font-mono text-sm focus:border-gemini-primary focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gemini-muted">Currency</label>
+                <select
+                  value={academyForm.currency}
+                  onChange={(e) => setAcademyForm({ ...academyForm, currency: e.target.value })}
+                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3.5 py-2 text-sm focus:border-gemini-primary focus:outline-none"
+                >
+                  <option value="INR">INR (₹)</option>
+                  <option value="USD">USD ($)</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gemini-muted">Timezone</label>
+                <input
+                  value={academyForm.timezone}
+                  onChange={(e) => setAcademyForm({ ...academyForm, timezone: e.target.value })}
+                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3.5 py-2 font-mono text-sm focus:border-gemini-primary focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+        </form>
       )}
 
       {tab === 'expenses' && (
@@ -3684,7 +4355,7 @@ export default function AdminPortalPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <form onSubmit={handleCreateRoom} className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-4xl bg-gemini-elevated p-6 shadow-xl">
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-medium">Create Custom Room</h3>
+              <h3 className="text-lg font-medium">Create Custom Class</h3>
               <button type="button" onClick={() => setModal(null)} className="flex h-9 w-9 items-center justify-center rounded-full bg-gemini-surface">
                 <Icon name="close" size={18} />
               </button>
@@ -3696,7 +4367,7 @@ export default function AdminPortalPage() {
               <div className="grid grid-cols-2 gap-2">
                 <input
                   required
-                  placeholder="Room Name (e.g. Sunshine Pre-K)"
+                  placeholder="Class Name (e.g. Sunshine Pre-K)"
                   value={roomForm.name}
                   onChange={(e) => setRoomForm({ ...roomForm, name: e.target.value })}
                   className="col-span-2 rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none sm:col-span-1"
@@ -4153,6 +4824,190 @@ export default function AdminPortalPage() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {/* School Icon & Signature Fit Editor Modal */}
+      {iconEditorSrc && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-4xl bg-gemini-elevated p-6 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-medium">
+                {imageEditorTarget === 'signature'
+                  ? 'Edit & Fit Digital Signature'
+                  : 'Edit & Fit School Icon'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIconEditorSrc(null)}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-gemini-surface hover:bg-gemini-hover"
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+
+            <div className="mt-4 flex flex-col items-center gap-4">
+              <div
+                className={`relative overflow-hidden border-2 border-gemini-primary bg-white ${
+                  imageEditorTarget === 'signature'
+                    ? 'h-28 w-72 rounded-2xl'
+                    : 'h-40 w-40 rounded-full'
+                }`}
+              >
+                <img
+                  src={iconEditorSrc}
+                  alt="Preview"
+                  style={{
+                    transform: `translate(${iconOffsetX}%, ${iconOffsetY}%) scale(${iconZoom})`,
+                    objectFit: iconFit,
+                  }}
+                  className="h-full w-full transition-transform duration-75"
+                />
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIconFit('cover')}
+                  className={`rounded-full px-4 py-1.5 text-xs font-medium ${
+                    iconFit === 'cover'
+                      ? 'bg-gemini-pill text-gemini-pillText'
+                      : 'border border-gemini-border bg-gemini-surface'
+                  }`}
+                >
+                  {imageEditorTarget === 'signature' ? 'Fill Box (Cover)' : 'Fill Circle (Cover)'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIconFit('contain')}
+                  className={`rounded-full px-4 py-1.5 text-xs font-medium ${
+                    iconFit === 'contain'
+                      ? 'bg-gemini-pill text-gemini-pillText'
+                      : 'border border-gemini-border bg-gemini-surface'
+                  }`}
+                >
+                  {imageEditorTarget === 'signature' ? 'Fit Signature' : 'Fit Entire Logo'}
+                </button>
+              </div>
+
+              <div className="w-full space-y-2.5 text-xs">
+                <div>
+                  <div className="flex justify-between text-gemini-muted">
+                    <span>Zoom</span>
+                    <span className="font-mono">{iconZoom.toFixed(2)}x</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.5"
+                    max="2.5"
+                    step="0.05"
+                    value={iconZoom}
+                    onChange={(e) => setIconZoom(Number(e.target.value))}
+                    className="w-full accent-gemini-primary"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex justify-between text-gemini-muted">
+                      <span>Horizontal</span>
+                      <span className="font-mono">{iconOffsetX}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="-50"
+                      max="50"
+                      step="1"
+                      value={iconOffsetX}
+                      onChange={(e) => setIconOffsetX(Number(e.target.value))}
+                      className="w-full accent-gemini-primary"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-gemini-muted">
+                      <span>Vertical</span>
+                      <span className="font-mono">{iconOffsetY}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="-50"
+                      max="50"
+                      step="1"
+                      value={iconOffsetY}
+                      onChange={(e) => setIconOffsetY(Number(e.target.value))}
+                      className="w-full accent-gemini-primary"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIconEditorSrc(null)}
+                className="rounded-full border border-gemini-border px-4 py-2 text-xs font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={uploadingIcon}
+                onClick={async () => {
+                  if (!iconEditorSrc) return;
+                  setUploadingIcon(true);
+                  try {
+                    const img = new Image();
+                    img.crossOrigin = 'anonymous';
+                    await new Promise<void>((resolve, reject) => {
+                      img.onload = () => resolve();
+                      img.onerror = () => reject(new Error('Failed to load image'));
+                      img.src = iconEditorSrc;
+                    });
+                    const width = imageEditorTarget === 'signature' ? 360 : 256;
+                    const height = imageEditorTarget === 'signature' ? 140 : 256;
+                    const canvas = document.createElement('canvas');
+                    canvas.width = width;
+                    canvas.height = height;
+                    const ctx = canvas.getContext('2d');
+                    if (ctx) {
+                      ctx.fillStyle = '#ffffff';
+                      ctx.fillRect(0, 0, width, height);
+                      const baseScale =
+                        iconFit === 'cover'
+                          ? Math.max(width / img.width, height / img.height)
+                          : Math.min(width / img.width, height / img.height);
+                      const drawW = img.width * baseScale * iconZoom;
+                      const drawH = img.height * baseScale * iconZoom;
+                      const dx = (width - drawW) / 2 + (iconOffsetX / 100) * width;
+                      const dy = (height - drawH) / 2 + (iconOffsetY / 100) * height;
+                      ctx.drawImage(img, dx, dy, drawW, drawH);
+                    }
+                    const blob = await new Promise<Blob | null>((resolve) =>
+                      canvas.toBlob((b) => resolve(b), 'image/png'),
+                    );
+                    if (blob) {
+                      const filename =
+                        imageEditorTarget === 'signature' ? 'owner-signature.png' : 'school-icon.png';
+                      const file = new File([blob], filename, { type: 'image/png' });
+                      const uploaded = await uploadMediaFile(file, 'PHOTO', 'BRANCH_ADMIN');
+                      setAcademyForm((prev) =>
+                        imageEditorTarget === 'signature'
+                          ? { ...prev, owner_signature_url: uploaded.signed_url }
+                          : { ...prev, logo_url: uploaded.signed_url },
+                      );
+                    }
+                    setIconEditorSrc(null);
+                  } catch {
+                    notify('Could not upload fitted icon.');
+                  } finally {
+                    setUploadingIcon(false);
+                  }
+                }}
+                className="rounded-full bg-gemini-pill px-5 py-2 text-xs font-semibold text-gemini-pillText disabled:opacity-50"
+              >
+                {uploadingIcon ? 'Uploading...' : 'Apply & Upload'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </NotebookShell>

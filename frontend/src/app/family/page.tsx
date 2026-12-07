@@ -1,13 +1,14 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import React, { useEffect, useRef, useState } from 'react';
 import { AllergyBadge } from '../../components/AllergyBadge';
 import { Icon } from '../../components/Icon';
 import { NotebookShell, StudioAction } from '../../components/NotebookShell';
-import { apiFetch, getSession } from '../../lib/api';
+import { apiFetch, getSession, uploadMediaFile } from '../../lib/api';
 
-type FamilyTab = 'feed' | 'billing' | 'chat' | 'safety' | 'learning';
-type FamilyModal = null | 'absence' | 'pickup' | 'pay' | 'allergy' | 'link';
+type FamilyTab = 'feed' | 'billing' | 'chat' | 'safety' | 'pickups' | 'learning';
+type FamilyModal = null | 'pickup' | 'pay' | 'allergy';
 
 const DEMO_FEED = [
   {
@@ -33,17 +34,10 @@ const DEMO_FEED = [
   },
 ];
 
-const DEMO_THREADS = [
-  { id: 't1', kind: 'Teacher', title: 'Demo Room Teachers', last: 'Samarth loved painting today!' },
-  { id: 't2', kind: 'Staff', title: 'Front Desk', last: 'Bus arrived on time.' },
-  { id: 't3', kind: 'Admin', title: 'School Director', last: 'Winter carnival RSVP is open.' },
-];
-
 export default function FamilyPortalPage() {
   const [tab, setTab] = useState<FamilyTab>('feed');
   const [modal, setModal] = useState<FamilyModal>(null);
   const [search, setSearch] = useState('');
-  const [autopay, setAutopay] = useState(true);
   const [allergens, setAllergens] = useState<string[]>(['Peanuts', 'Dairy']);
   const [pickups, setPickups] = useState([
     { id: 'pk-1', fullName: 'Bhoopender Yadav', relation: 'Father', isOneTime: false },
@@ -51,54 +45,210 @@ export default function FamilyPortalPage() {
   ]);
   const [checkinPin, setCheckinPin] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [activeChannel, setActiveChannel] = useState<'Teacher' | 'Staff' | 'Admin'>('Teacher');
-  const [chatMessages, setChatMessages] = useState<Array<{ id: string; sender: string; body: string }>>([
-    { id: 'm1', sender: 'Ms. Anjali Verma', body: 'Good morning! Samarth settled in happily.' },
+  const [activeChannel, setActiveChannel] = useState<'ADMIN' | 'TEACHER_STAFF'>('TEACHER_STAFF');
+  const [feedFilter, setFeedFilter] = useState<'ALL' | 'IN_OUT' | 'PHOTOS' | 'ACTIVITIES'>('ALL');
+  const [chatInput, setChatInput] = useState('');
+  const [chatPhotoDraft, setChatPhotoDraft] = useState<string | null>(null);
+  const [sendingChat, setSendingChat] = useState(false);
+  const chatFileInputRef = useRef<HTMLInputElement>(null);
+  const [chatMessages, setChatMessages] = useState<
+    Array<{ id: string; sender_name: string; sender_role: string; body: string; is_mine?: boolean; createdAt?: string }>
+  >([
+    { id: 'm1', sender_name: 'Ms. Anjali Verma', sender_role: 'TEACHER', body: 'Good morning! Your child settled in happily.' },
   ]);
 
-  const [absenceForm, setAbsenceForm] = useState({ date: new Date().toISOString().slice(0, 10), reason: 'Family travel' });
+  const feedQuery = useQuery({
+    queryKey: ['family-feed'],
+    queryFn: () =>
+      apiFetch<{
+        items: Array<{
+          id: string;
+          type: string;
+          createdAt: string;
+          author_name?: string;
+          student_name?: string | null;
+          room_name?: string | null;
+          audience_label?: string;
+          photo_url?: string | null;
+          video_url?: string | null;
+          payload?: Record<string, unknown>;
+        }>;
+        attendance_events?: Array<{
+          id: string;
+          student_id: string;
+          student_name: string;
+          event_type: 'CHECK_IN' | 'CHECK_OUT';
+          occurred_at: string;
+        }>;
+        onboarding_events?: Array<{
+          id: string;
+          kind: 'STUDENT_ONBOARD' | 'PARENT_JOINED';
+          student_id: string;
+          student_name: string;
+          title: string;
+          detail: string;
+          occurred_at: string;
+        }>;
+      }>('/family/feed', { roleOverride: 'PARENT' }),
+    refetchInterval: tab === 'feed' ? 10000 : false,
+    retry: false,
+  });
+
+  const threadsQuery = useQuery({
+    queryKey: ['family-threads'],
+    queryFn: () =>
+      apiFetch<{
+        threads: Array<{
+          id: string;
+          kind: 'ADMIN' | 'TEACHER' | 'STAFF';
+          student_name?: string | null;
+          messages?: Array<{ body: string; createdAt: string }>;
+        }>;
+      }>('/family/threads', { roleOverride: 'PARENT' }),
+    retry: false,
+  });
+
+  const threadsList = threadsQuery.data?.threads ?? [];
+  const activeThread =
+    threadsList.find((t) =>
+      activeChannel === 'ADMIN' ? t.kind === 'ADMIN' : t.kind === 'TEACHER' || t.kind === 'STAFF',
+    ) ?? null;
+
+  const messagesQuery = useQuery({
+    queryKey: ['family-thread-messages', activeThread?.id],
+    queryFn: () =>
+      apiFetch<{
+        messages: Array<{
+          id: string;
+          sender_name: string;
+          sender_role: string;
+          body: string;
+          is_mine: boolean;
+          createdAt: string;
+        }>;
+      }>(`/family/threads/${activeThread!.id}/messages`, { roleOverride: 'PARENT' }),
+    enabled: Boolean(activeThread?.id) && tab === 'chat',
+    refetchInterval: tab === 'chat' ? 5000 : false,
+    retry: false,
+  });
+
+  const sendChatMessage = async (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed && !chatPhotoDraft) return;
+    const body = chatPhotoDraft ? `[PHOTO:${chatPhotoDraft}]${trimmed ? `\n${trimmed}` : ''}` : trimmed;
+    setSendingChat(true);
+    try {
+      if (activeThread?.id) {
+        await apiFetch(`/family/threads/${activeThread.id}/messages`, {
+          method: 'POST',
+          roleOverride: 'PARENT',
+          body: JSON.stringify({
+            topic: activeChannel === 'ADMIN' ? 'Admin' : 'Teacher / Staff',
+            body,
+          }),
+        });
+        await messagesQuery.refetch();
+      } else {
+        setChatMessages((prev) => [
+          ...prev,
+          {
+            id: String(Date.now()),
+            sender_name: getSession().fullName || relationLabel || 'Parent',
+            sender_role: 'PARENT',
+            body,
+            is_mine: true,
+          },
+        ]);
+      }
+      setChatInput('');
+      setChatPhotoDraft(null);
+    } catch {
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: String(Date.now()),
+          sender_name: getSession().fullName || relationLabel || 'Parent',
+          sender_role: 'PARENT',
+          body,
+          is_mine: true,
+        },
+      ]);
+      setChatInput('');
+      setChatPhotoDraft(null);
+    } finally {
+      setSendingChat(false);
+    }
+  };
+
   const [pickupForm, setPickupForm] = useState({ full_name: '', relation: '', is_one_time: false });
   const [newAllergen, setNewAllergen] = useState('');
   const [payProvider, setPayProvider] = useState<'razorpay' | 'stripe'>('razorpay');
+  const [weaknessNote, setWeaknessNote] = useState('Needs gentle reassurance during nap transition and loud noises.');
+  const [carePrefsNote, setCarePrefsNote] = useState('Loves building blocks, fruit bowls, and outdoor sand play.');
+  const [editingFixedSection, setEditingFixedSection] = useState<null | 'weakness' | 'prefs'>(null);
+  const [newParentNote, setNewParentNote] = useState('');
+  const [parentNotes, setParentNotes] = useState<Array<{ id: string; text: string; author: string; time: string }>>([
+    { id: 'pn-1', text: 'Please apply sunscreen before afternoon outdoor play.', author: 'Mother', time: '09:15 AM' },
+  ]);
+  const [showFeeDistribution, setShowFeeDistribution] = useState(false);
+  const [payMode, setPayMode] = useState<'FULL' | 'PARTIAL'>('FULL');
+  const [partialAmount, setPartialAmount] = useState('5000');
+  const [balanceDue, setBalanceDue] = useState(14500);
+  const [paymentHistory, setPaymentHistory] = useState<
+    Array<{
+      id: string;
+      date: string;
+      title: string;
+      method: string;
+      type: 'Full' | 'Partial';
+      amount: number;
+      status: 'Paid';
+    }>
+  >([
+    {
+      id: 'RCP-2026-1101',
+      date: '2026-11-01',
+      title: 'November Tuition & Activities',
+      method: 'Razorpay · UPI',
+      type: 'Full',
+      amount: 14500,
+      status: 'Paid',
+    },
+    {
+      id: 'RCP-2026-1002',
+      date: '2026-10-12',
+      title: 'October Balance Payment',
+      method: 'Stripe · Card',
+      type: 'Partial',
+      amount: 6500,
+      status: 'Paid',
+    },
+    {
+      id: 'RCP-2026-1001',
+      date: '2026-10-01',
+      title: 'October First Installment',
+      method: 'Razorpay · UPI',
+      type: 'Partial',
+      amount: 8000,
+      status: 'Paid',
+    },
+  ]);
   const [relationLabel, setRelationLabel] = useState<'Father' | 'Mother' | 'Guardian'>('Parent' as never);
-  const [linkCode, setLinkCode] = useState('');
-  const [linkRelation, setLinkRelation] = useState<'FATHER' | 'MOTHER' | 'GUARDIAN'>('FATHER');
 
   useEffect(() => {
     const rel = getSession().parentRelation;
     if (rel === 'FATHER') {
       setRelationLabel('Father');
-      setLinkRelation('FATHER');
     } else if (rel === 'MOTHER') {
       setRelationLabel('Mother');
-      setLinkRelation('MOTHER');
     } else {
       setRelationLabel('Guardian');
-      setLinkRelation('GUARDIAN');
     }
   }, []);
 
   const notify = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 3500);
-  };
-
-  const handleReportAbsence = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await apiFetch('/family/absences', {
-        method: 'POST',
-        roleOverride: 'PARENT',
-        body: JSON.stringify({
-          student_id: '00000000-0000-0000-0000-000000000010',
-          ...absenceForm,
-        }),
-      });
-    } catch {
-      // Demo fallback
-    }
-    setModal(null);
-    notify(`Absence reported for ${absenceForm.date}.`);
   };
 
   const handleAddPickup = async (e: React.FormEvent) => {
@@ -114,7 +264,7 @@ export default function FamilyPortalPage() {
     ]);
     setPickupForm({ full_name: '', relation: '', is_one_time: false });
     setModal(null);
-    setTab('safety');
+    setTab('pickups');
     notify('Pickup person added.');
   };
 
@@ -134,26 +284,6 @@ export default function FamilyPortalPage() {
     notify('Payment complete. Thank you!');
   };
 
-  const handleLinkStudent = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const res = await apiFetch<{ status: string; student_name: string }>('/family/link-student', {
-        method: 'POST',
-        roleOverride: 'PARENT',
-        body: JSON.stringify({ student_code: linkCode.trim(), relation: linkRelation }),
-      });
-      setModal(null);
-      setLinkCode('');
-      notify(
-        res.status === 'ALREADY_APPROVED'
-          ? `${res.student_name} is already linked.`
-          : `Request sent to school admin to confirm ${res.student_name}.`,
-      );
-    } catch {
-      notify('No student found with that Student ID.');
-    }
-  };
-
   const studioActions: StudioAction[] = [
     {
       id: 'qr',
@@ -161,23 +291,22 @@ export default function FamilyPortalPage() {
       icon: 'qr_code_2',
       onClick: () => {
         setCheckinPin('482910');
-        setTab('safety');
+        setTab('pickups');
         notify('Check-in PIN ready.');
       },
     },
-    { id: 'absence', label: 'Report Absence', icon: 'event_busy', onClick: () => setModal('absence') },
-    { id: 'link', label: 'Verify Student ID', icon: 'verified_user', onClick: () => setModal('link') },
     { id: 'pickup', label: 'Add Pickup', icon: 'person_add', onClick: () => setModal('pickup') },
-    { id: 'pay', label: 'Pay Fees', icon: 'payments', onClick: () => setModal('pay') },
-    { id: 'allergy', label: 'Allergies', icon: 'medical_information', iconColor: 'text-allergy', onClick: () => setModal('allergy') },
+    { id: 'pay', label: 'Pay Fees', icon: 'payments', onClick: () => setTab('billing') },
+    { id: 'allergy', label: 'Parent Notes', icon: 'note_alt', iconColor: 'text-gemini-primary', onClick: () => setTab('safety') },
     { id: 'chat', label: 'Chat', icon: 'chat', onClick: () => setTab('chat') },
   ];
 
   const navItems: Array<{ id: FamilyTab; label: string; icon: string }> = [
     { id: 'feed', label: 'Daily Feed', icon: 'dynamic_feed' },
-    { id: 'billing', label: 'Fees & Autopay', icon: 'account_balance_wallet' },
+    { id: 'billing', label: 'Fees & Payments', icon: 'account_balance_wallet' },
     { id: 'chat', label: 'Messages', icon: 'forum' },
-    { id: 'safety', label: 'Allergies & Pickups', icon: 'shield_person' },
+    { id: 'safety', label: 'Parent Notes', icon: 'note_alt' },
+    { id: 'pickups', label: 'Pickups', icon: 'shield_person' },
     { id: 'learning', label: 'Menu & Plan', icon: 'menu_book' },
   ];
 
@@ -190,7 +319,6 @@ export default function FamilyPortalPage() {
       onSearchChange={setSearch}
       leftTitle="My Children"
       leftCollapsedItems={[
-        { id: 'link', label: 'Link Child by ID', icon: 'person_add', onClick: () => setModal('link') },
         ...navItems.map((item) => ({
           id: item.id,
           label: item.label,
@@ -200,12 +328,7 @@ export default function FamilyPortalPage() {
         })),
       ]}
       rightTitle="Quick Actions"
-      sourceCountLabel="Samarth Yadav"
-      promptPlaceholder="Send a message to teachers..."
-      onPromptSubmit={(text) => {
-        setChatMessages((prev) => [...prev, { id: String(Date.now()), sender: 'You', body: text }]);
-        setTab('chat');
-      }}
+      flush={tab === 'chat'}
       studioActions={studioActions}
       rightBanner={
         <div className="rounded-2xl bg-amber-50 p-3.5 text-xs text-amber-950 dark:bg-amber-950/50 dark:text-amber-100">
@@ -226,13 +349,6 @@ export default function FamilyPortalPage() {
             <div className="mt-2">
               <AllergyBadge allergens={allergens} />
             </div>
-            <button
-              type="button"
-              onClick={() => setModal('link')}
-              className="mt-3 w-full rounded-full bg-gemini-surface py-2 text-xs font-medium hover:bg-gemini-hover"
-            >
-              + Link Child by ID
-            </button>
           </div>
 
           <div className="space-y-1">
@@ -267,111 +383,1002 @@ export default function FamilyPortalPage() {
         </div>
       )}
 
-      {tab === 'feed' && (
-        <div className="space-y-4">
-          <h1 className="google-sans-flex text-2xl font-normal">Today&apos;s Feed</h1>
-          <div className="space-y-3">
-            {DEMO_FEED.filter((f) => f.title.toLowerCase().includes(search.toLowerCase())).map((item) => (
-              <div
-                key={item.id}
-                className="flex items-start gap-4 rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-4"
-              >
-                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gemini-surface text-gemini-primary">
-                  <Icon name={item.icon} size={22} />
-                </span>
-                <div className="flex-1">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium">{item.title}</span>
-                    <span className="font-mono text-xs text-gemini-muted">{item.time}</span>
-                  </div>
-                  <p className="mt-1 text-sm text-gemini-muted">{item.detail}</p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {tab === 'feed' && (() => {
+        const liveItems = feedQuery.data?.items ?? [];
+        const liveAttendance = feedQuery.data?.attendance_events ?? [];
+        const liveOnboarding = feedQuery.data?.onboarding_events ?? [];
 
-      {tab === 'billing' && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h1 className="google-sans-flex text-2xl font-normal">Fees & Autopay</h1>
-            <button
-              type="button"
-              onClick={() => setModal('pay')}
-              className="rounded-full bg-gemini-pill px-4 py-2 text-xs font-medium text-gemini-pillText"
-            >
-              Pay Fees
-            </button>
-          </div>
-          <div className="grid gap-4 sm:grid-cols-3">
-            <div className="rounded-3xl bg-gemini-surface p-5">
-              <div className="text-xs text-gemini-muted">Balance Due</div>
-              <div className="mt-2 font-mono text-2xl font-medium">₹0.00</div>
+        type TimelineEntry = {
+          id: string;
+          category: 'IN_OUT' | 'PHOTOS' | 'ACTIVITIES';
+          icon: string;
+          iconBg: string;
+          title: string;
+          detail: string;
+          teacher: string;
+          audience: string;
+          isAllClass: boolean;
+          timeLabel: string;
+          dateLabel: string;
+          sortMs: number;
+          photoUrl?: string | null;
+          videoUrl?: string | null;
+        };
+
+        const formatTimeStr = (iso: string) => {
+          const d = new Date(iso);
+          return Number.isNaN(d.getTime())
+            ? 'Today'
+            : d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+        };
+
+        const formatDateStr = (iso: string) => {
+          const d = new Date(iso);
+          if (Number.isNaN(d.getTime())) return '';
+          return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+        };
+
+        const iconForType = (t: string): { icon: string; bg: string } => {
+          switch (t) {
+            case 'PHOTO':
+              return { icon: 'photo_camera', bg: 'bg-purple-500/15 text-purple-600 dark:text-purple-300' };
+            case 'MEAL':
+              return { icon: 'restaurant', bg: 'bg-amber-500/15 text-amber-600 dark:text-amber-300' };
+            case 'NAP':
+              return { icon: 'bedtime', bg: 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300' };
+            case 'POTTY':
+              return { icon: 'water_drop', bg: 'bg-sky-500/15 text-sky-600 dark:text-sky-300' };
+            case 'MEDS':
+            case 'HEALTH':
+              return { icon: 'medical_services', bg: 'bg-rose-500/15 text-rose-600 dark:text-rose-300' };
+            default:
+              return { icon: 'stars', bg: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300' };
+          }
+        };
+
+        const entries: TimelineEntry[] = [
+          ...liveOnboarding.map((ob) => ({
+            id: ob.id,
+            category: 'ACTIVITIES' as const,
+            icon: ob.kind === 'STUDENT_ONBOARD' ? 'celebration' : 'waving_hand',
+            iconBg: 'bg-purple-500/15 text-purple-600 dark:text-purple-300',
+            title: ob.title,
+            detail: '',
+            teacher: 'Xorbay Play School',
+            audience: `For ${ob.student_name}`,
+            isAllClass: false,
+            timeLabel: formatTimeStr(ob.occurred_at),
+            dateLabel: formatDateStr(ob.occurred_at),
+            sortMs: new Date(ob.occurred_at).getTime() || 0,
+            photoUrl: null,
+          })),
+          ...liveAttendance.map((ev) => ({
+            id: `att-${ev.id}`,
+            category: 'IN_OUT' as const,
+            icon: ev.event_type === 'CHECK_IN' ? 'login' : 'logout',
+            iconBg:
+              ev.event_type === 'CHECK_IN'
+                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                : 'bg-amber-500/15 text-amber-600 dark:text-amber-300',
+            title: ev.event_type === 'CHECK_IN' ? `${ev.student_name} Checked In` : `${ev.student_name} Checked Out`,
+            detail: '',
+            teacher: '',
+            audience: `For ${ev.student_name}`,
+            isAllClass: false,
+            timeLabel: formatTimeStr(ev.occurred_at),
+            dateLabel: formatDateStr(ev.occurred_at),
+            sortMs: new Date(ev.occurred_at).getTime() || 0,
+            photoUrl: null,
+          })),
+          ...liveItems.map((item) => {
+            const payload = item.payload ?? {};
+            const meta = iconForType(item.type);
+            const isPhoto = item.type === 'PHOTO' || Boolean(item.photo_url);
+            const title =
+              typeof payload.title === 'string' && payload.title.trim()
+                ? payload.title
+                : item.type === 'PHOTO'
+                  ? 'Classroom Photo Shared'
+                  : `${item.type.charAt(0)}${item.type.slice(1).toLowerCase()} Update`;
+            const detail =
+              typeof payload.notes === 'string' && payload.notes.trim()
+                ? payload.notes
+                : 'Logged by class teacher';
+            const audience = item.audience_label || 'For Your Child';
+            return {
+              id: item.id,
+              category: isPhoto ? ('PHOTOS' as const) : ('ACTIVITIES' as const),
+              icon: meta.icon,
+              iconBg: meta.bg,
+              title,
+              detail,
+              teacher: item.author_name || 'Class Teacher',
+              audience,
+              isAllClass: audience.startsWith('All Class'),
+              timeLabel: formatTimeStr(item.createdAt),
+              dateLabel: formatDateStr(item.createdAt),
+              sortMs: new Date(item.createdAt).getTime() || 0,
+              photoUrl: item.photo_url ?? null,
+              videoUrl: item.video_url ?? null,
+            };
+          }),
+        ].sort((a, b) => b.sortMs - a.sortMs);
+
+        const fallbackEntries: TimelineEntry[] =
+          entries.length > 0
+            ? entries
+            : [
+                {
+                  id: 'demo-in',
+                  category: 'IN_OUT',
+                  icon: 'login',
+                  iconBg: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300',
+                  title: 'Samarth Yadav Checked In',
+                  detail: 'Arrived safely in Demo Room',
+                  teacher: 'Ms. Anjali Verma',
+                  audience: 'For Samarth Yadav',
+                  isAllClass: false,
+                  timeLabel: '08:42 AM',
+                  dateLabel: 'Today',
+                  sortMs: 4,
+                },
+                {
+                  id: 'demo-photo-all',
+                  category: 'PHOTOS',
+                  icon: 'photo_camera',
+                  iconBg: 'bg-purple-500/15 text-purple-600 dark:text-purple-300',
+                  title: 'Morning Circle & Finger Painting',
+                  detail: 'Shared with the whole class during creative art time!',
+                  teacher: 'Ms. Anjali Verma',
+                  audience: 'All Class · Demo Room',
+                  isAllClass: true,
+                  timeLabel: '10:15 AM',
+                  dateLabel: 'Today',
+                  sortMs: 3,
+                },
+                ...DEMO_FEED.map((f, idx) => ({
+                  id: f.id,
+                  category: 'ACTIVITIES' as const,
+                  icon: f.icon,
+                  iconBg: 'bg-amber-500/15 text-amber-600 dark:text-amber-300',
+                  title: f.title,
+                  detail: f.detail,
+                  teacher: 'Ms. Anjali Verma',
+                  audience: 'For Samarth Yadav',
+                  isAllClass: false,
+                  timeLabel: f.time,
+                  dateLabel: 'Today',
+                  sortMs: 2 - idx,
+                })),
+              ];
+
+        const filteredEntries = fallbackEntries.filter((e) => {
+          const matchesFilter = feedFilter === 'ALL' || e.category === feedFilter;
+          const q = search.trim().toLowerCase();
+          const matchesSearch =
+            !q ||
+            e.title.toLowerCase().includes(q) ||
+            e.detail.toLowerCase().includes(q) ||
+            e.teacher.toLowerCase().includes(q) ||
+            e.audience.toLowerCase().includes(q);
+          return matchesFilter && matchesSearch;
+        });
+
+        const latestAttendance = liveAttendance[0];
+
+        return (
+        <div className="space-y-5">
+          {/* Class Interaction & Today's In/Out Status Banner */}
+          <div className="hero-banner-gradient flex flex-col justify-between gap-4 rounded-3xl border border-gemini-border/60 p-5 sm:flex-row sm:items-center">
+            <div>
+              <h1 className="google-sans-flex text-2xl font-bold text-slate-800 dark:text-white">
+                Class Interaction &amp; Timeline
+              </h1>
             </div>
-            <div className="rounded-3xl bg-gemini-surface p-5">
-              <div className="text-xs text-gemini-muted">Next Due Date</div>
-              <div className="mt-2 font-mono text-2xl font-medium">2027-01-01</div>
-            </div>
-            <div className="rounded-3xl bg-gemini-surface p-5">
-              <div className="text-xs text-gemini-muted">Autopay</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-gemini-elevated px-3.5 py-2 text-xs font-semibold text-gemini-text shadow-sm">
+                <span
+                  className={`h-2.5 w-2.5 rounded-full ${
+                    latestAttendance?.event_type === 'CHECK_OUT' ? 'bg-amber-500' : 'bg-emerald-500'
+                  }`}
+                />
+                <span>
+                  {latestAttendance
+                    ? `${latestAttendance.event_type === 'CHECK_IN' ? 'Checked In' : 'Checked Out'} · ${formatTimeStr(latestAttendance.occurred_at)}`
+                    : 'Checked In · 08:42 AM'}
+                </span>
+              </span>
               <button
                 type="button"
-                onClick={() => setAutopay((v) => !v)}
-                className="mt-2 rounded-full bg-gemini-pill px-4 py-1.5 text-xs font-medium text-gemini-pillText"
+                onClick={() => setTab('chat')}
+                className="bg-gemini-pill inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:opacity-95"
               >
-                {autopay ? 'On' : 'Turn On'}
+                <Icon name="forum" size={15} />
+                <span>Message Teacher</span>
               </button>
             </div>
           </div>
-        </div>
-      )}
 
-      {tab === 'chat' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h1 className="google-sans-flex text-2xl font-normal">Messages</h1>
-            <div className="flex gap-1.5 rounded-full bg-gemini-surface p-1">
-              {(['Teacher', 'Staff', 'Admin'] as const).map((ch) => (
-                <button
-                  key={ch}
-                  type="button"
-                  onClick={() => setActiveChannel(ch)}
-                  className={`rounded-full px-3.5 py-1 text-xs font-medium transition ${
-                    activeChannel === ch
-                      ? 'bg-gemini-pill text-gemini-pillText'
-                      : 'text-gemini-muted hover:text-gemini-text'
-                  }`}
-                >
-                  {ch}
-                </button>
-              ))}
+          {/* Timeline Filter Pills */}
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: 'ALL', label: 'All Updates', icon: 'timeline' },
+                { id: 'IN_OUT', label: 'In / Out', icon: 'swap_horiz' },
+                { id: 'PHOTOS', label: 'Photos', icon: 'photo_camera' },
+                { id: 'ACTIVITIES', label: 'Activities', icon: 'stars' },
+              ] as const
+            ).map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setFeedFilter(pill.id)}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                  feedFilter === pill.id
+                    ? 'bg-gemini-pill text-white shadow-sm'
+                    : 'border border-gemini-border bg-gemini-surface text-gemini-muted hover:bg-gemini-hover hover:text-gemini-text'
+                }`}
+              >
+                <Icon name={pill.icon} size={15} />
+                <span>{pill.label}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* Vertical Timeline */}
+          <div className="relative space-y-4 border-l-2 border-dashed border-gemini-border pl-6">
+            {filteredEntries.map((item, idx) => {
+              const showDateHeader = idx === 0 || filteredEntries[idx - 1].dateLabel !== item.dateLabel;
+              return (
+              <React.Fragment key={item.id}>
+                {showDateHeader && item.dateLabel && (
+                  <div className="relative -ml-6 pb-1 pt-1">
+                    <span className="inline-flex items-center rounded-full border border-gemini-border bg-gemini-surface px-3.5 py-1 font-mono text-[11px] font-semibold text-gemini-muted">
+                      {item.dateLabel}
+                    </span>
+                  </div>
+                )}
+              <div className="relative">
+                {/* Timeline Node Dot */}
+                <span className="absolute -left-[31px] top-4 flex h-4 w-4 items-center justify-center rounded-full border-2 border-gemini-bg bg-gemini-primary" />
+
+                <div className="rounded-3xl border border-gemini-border bg-gemini-elevated p-4 shadow-sm transition hover:border-gemini-primary/60">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-3">
+                      <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl ${item.iconBg}`}>
+                        <Icon name={item.icon} size={20} />
+                      </span>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold text-gemini-text">{item.title}</span>
+                          {item.category !== 'IN_OUT' && (
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                                item.isAllClass
+                                  ? 'bg-purple-500/15 text-purple-700 dark:text-purple-300'
+                                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              }`}
+                            >
+                              {item.audience}
+                            </span>
+                          )}
+                        </div>
+                        {item.category !== 'IN_OUT' && item.teacher && (
+                          <div className="mt-0.5 text-[11px] text-gemini-muted">
+                            Shared by <span className="font-medium text-gemini-text">{item.teacher}</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="text-right font-mono text-[11px] font-semibold text-gemini-text">
+                      {item.timeLabel}
+                    </div>
+                  </div>
+
+                  {item.category !== 'IN_OUT' && item.detail && (
+                    <p className="mt-2.5 text-sm leading-relaxed text-gemini-muted">{item.detail}</p>
+                  )}
+
+                  {item.photoUrl && (
+                    <div className="mt-3 overflow-hidden rounded-2xl border border-gemini-border bg-gemini-surfaceAlt">
+                      <img
+                        src={item.photoUrl}
+                        alt={item.title}
+                        className="max-h-72 w-full object-cover"
+                      />
+                    </div>
+                  )}
+                  {item.videoUrl && (
+                    <div className="mt-3 overflow-hidden rounded-2xl border border-gemini-border bg-gemini-surfaceAlt">
+                      <video
+                        src={item.videoUrl}
+                        controls
+                        className="max-h-72 w-full"
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+              </React.Fragment>
+              );
+            })}
+          </div>
+        </div>
+        );
+      })()}
+
+      {tab === 'billing' && (() => {
+        const feeDistribution = [
+          { id: 'fd-1', title: 'Base Classroom Tuition', category: 'TUITION', frequency: 'Monthly', amount: 10000 },
+          { id: 'fd-2', title: 'Phonics & Early Reading', category: 'SUBJECT', frequency: 'Monthly', amount: 2000 },
+          { id: 'fd-3', title: 'Montessori Math & Logic', category: 'SUBJECT', frequency: 'Monthly', amount: 1000 },
+          { id: 'fd-4', title: 'Art, Craft & Sensory Play', category: 'ACTIVITY', frequency: 'Monthly', amount: 900 },
+          { id: 'fd-5', title: 'Music, Dance & Outdoor Games', category: 'ACTIVITY', frequency: 'Monthly', amount: 600 },
+        ];
+        const totalPaid = paymentHistory.reduce((acc, p) => acc + p.amount, 0);
+        const minPartial = Math.min(100, balanceDue);
+        const rawPartial = Number(partialAmount) || 0;
+        const amountToPay =
+          payMode === 'FULL'
+            ? balanceDue
+            : Math.min(Math.max(rawPartial, 0), balanceDue);
+        const isPartialInvalid =
+          payMode === 'PARTIAL' && (rawPartial < minPartial || rawPartial > balanceDue);
+
+        const handleSubmitFeePayment = (e: React.FormEvent) => {
+          e.preventDefault();
+          if (balanceDue <= 0 || amountToPay <= 0 || isPartialInvalid) return;
+          const isPartial = amountToPay < balanceDue;
+          const nextBalance = Math.max(0, balanceDue - amountToPay);
+          setBalanceDue(nextBalance);
+          setPaymentHistory((prev) => [
+            {
+              id: `RCP-${new Date().getFullYear()}-${String(prev.length + 1102)}`,
+              date: new Date().toISOString().slice(0, 10),
+              title: isPartial ? 'Partial Tuition Payment' : 'December Tuition & Activities',
+              method: 'Online Payment',
+              type: isPartial ? 'Partial' : 'Full',
+              amount: amountToPay,
+              status: 'Paid',
+            },
+            ...prev,
+          ]);
+          notify(`Payment of ₹${amountToPay.toLocaleString('en-IN')} successful!`);
+        };
+
+        return (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h1 className="google-sans-flex text-2xl font-normal">Fees &amp; Payments</h1>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowFeeDistribution((v) => !v)}
+                className={`inline-flex items-center gap-2 rounded-full border px-4 py-2 text-xs font-semibold transition ${
+                  showFeeDistribution
+                    ? 'border-gemini-primary bg-gemini-pill text-white'
+                    : 'border-gemini-border bg-gemini-surface text-gemini-text hover:bg-gemini-hover'
+                }`}
+              >
+                <Icon name="pie_chart" size={16} />
+                <span>Fee Distribution</span>
+                <Icon name={showFeeDistribution ? 'expand_less' : 'expand_more'} size={16} />
+              </button>
+
+              {showFeeDistribution && (
+                <>
+                  <div
+                    className="fixed inset-0 z-20"
+                    onClick={() => setShowFeeDistribution(false)}
+                  />
+                  <div className="absolute right-0 z-30 mt-2 w-80 rounded-3xl border border-gemini-border bg-gemini-elevated p-4 shadow-xl sm:w-96">
+                    <div className="mb-3 flex items-center justify-between border-b border-gemini-border pb-2.5">
+                      <div>
+                        <h2 className="text-sm font-bold text-gemini-text">Fee Distribution</h2>
+                        <p className="text-[11px] text-gemini-muted">Subjects &amp; Activities · Monthly</p>
+                      </div>
+                      <span className="font-mono text-sm font-bold text-gemini-primary">
+                        ₹{feeDistribution.reduce((s, i) => s + i.amount, 0).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {feeDistribution.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between rounded-2xl px-3 py-2 text-xs transition hover:bg-gemini-hover"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${
+                                item.category === 'SUBJECT'
+                                  ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                                  : item.category === 'ACTIVITY'
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-purple-500/15 text-purple-700 dark:text-purple-300'
+                              }`}
+                            >
+                              {item.category}
+                            </span>
+                            <span className="font-medium text-gemini-text">{item.title}</span>
+                          </div>
+                          <span className="font-mono font-semibold text-gemini-text">
+                            ₹{item.amount.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
-          <div className="space-y-2">
-            {DEMO_THREADS.filter((t) => t.kind === activeChannel).map((t) => (
-              <div key={t.id} className="rounded-2xl bg-gemini-surface p-3.5 text-sm">
-                <div className="font-medium">{t.title}</div>
-                <div className="text-xs text-gemini-muted">{t.last}</div>
+          {/* Summary Cards */}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="stat-card-gradient-amber rounded-3xl border border-gemini-border p-5">
+              <div className="text-xs font-semibold text-gemini-muted">Balance Due</div>
+              <div className="mt-1.5 font-mono text-2xl font-bold text-gemini-text">
+                ₹{balanceDue.toLocaleString('en-IN')}
               </div>
-            ))}
+              <div className="mt-1 text-[11px] text-gemini-muted">Due: 2027-01-01</div>
+            </div>
+            <div className="stat-card-gradient-green rounded-3xl border border-gemini-border p-5">
+              <div className="text-xs font-semibold text-gemini-muted">Total Paid</div>
+              <div className="mt-1.5 font-mono text-2xl font-bold text-gemini-text">
+                ₹{totalPaid.toLocaleString('en-IN')}
+              </div>
+              <div className="mt-1 text-[11px] text-gemini-muted">{paymentHistory.length} receipts</div>
+            </div>
           </div>
 
-          <div className="space-y-2 rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-4">
-            {chatMessages.map((m) => (
-              <div key={m.id} className="rounded-2xl bg-gemini-elevated p-3 text-sm">
-                <div className="text-xs font-medium text-gemini-primary">{m.sender}</div>
-                <div className="mt-0.5">{m.body}</div>
+          {/* Pay Fees (Full or Partial) */}
+          <form
+            onSubmit={handleSubmitFeePayment}
+            className="rounded-3xl border border-gemini-border bg-gemini-elevated p-5 shadow-sm"
+          >
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-gemini-text">Make a Payment</h2>
+              <div className="flex gap-1 rounded-full bg-gemini-surface p-1">
+                <button
+                  type="button"
+                  onClick={() => setPayMode('FULL')}
+                  className={`rounded-full px-3.5 py-1 text-xs font-semibold transition ${
+                    payMode === 'FULL'
+                      ? 'bg-gemini-pill text-white'
+                      : 'text-gemini-muted hover:text-gemini-text'
+                  }`}
+                >
+                  Full Amount
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPayMode('PARTIAL')}
+                  className={`rounded-full px-3.5 py-1 text-xs font-semibold transition ${
+                    payMode === 'PARTIAL'
+                      ? 'bg-gemini-pill text-white'
+                      : 'text-gemini-muted hover:text-gemini-text'
+                  }`}
+                >
+                  Partial Payment
+                </button>
               </div>
-            ))}
+            </div>
+
+            {balanceDue <= 0 ? (
+              <div className="rounded-2xl bg-emerald-500/10 px-4 py-3 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                All dues are cleared! No pending balance.
+              </div>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-gemini-muted">
+                    Amount to Pay (₹){payMode === 'PARTIAL' ? ` · Min ₹${minPartial}` : ''}
+                  </label>
+                  {payMode === 'FULL' ? (
+                    <div className="rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 font-mono text-sm font-semibold text-gemini-text">
+                      ₹{balanceDue.toLocaleString('en-IN')}
+                    </div>
+                  ) : (
+                    <>
+                      <input
+                        type="number"
+                        min={minPartial}
+                        max={balanceDue}
+                        required
+                        value={partialAmount}
+                        onChange={(e) => setPartialAmount(e.target.value)}
+                        placeholder={`Min ₹${minPartial}`}
+                        className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 font-mono text-sm text-gemini-text focus:border-gemini-primary focus:outline-none"
+                      />
+                      {isPartialInvalid && (
+                        <p className="mt-1 text-[11px] font-medium text-allergy">
+                          Enter an amount between ₹{minPartial.toLocaleString('en-IN')} and ₹{balanceDue.toLocaleString('en-IN')}.
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                <div className="flex items-end">
+                  <button
+                    type="submit"
+                    disabled={amountToPay <= 0 || isPartialInvalid}
+                    className="bg-gemini-pill min-h-[42px] w-full rounded-full px-5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                  >
+                    Pay ₹{amountToPay.toLocaleString('en-IN')} Now
+                  </button>
+                </div>
+              </div>
+            )}
+          </form>
+
+          {/* Payment History */}
+          <div className="rounded-3xl border border-gemini-border bg-gemini-elevated p-5 shadow-sm">
+            <h2 className="mb-3 text-sm font-bold text-gemini-text">Payment History</h2>
+            <div className="space-y-2.5">
+              {paymentHistory.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-gemini-surface px-4 py-3 text-sm"
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-gemini-text">{p.title}</span>
+                      <span className="rounded-full bg-gemini-elevated px-2 py-0.5 text-[10px] font-semibold text-gemini-muted">
+                        {p.type}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 font-mono text-[11px] text-gemini-muted">
+                      {p.id} · {p.date} · {p.method}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono font-bold text-gemini-text">
+                      ₹{p.amount.toLocaleString('en-IN')}
+                    </span>
+                    <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      {p.status}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+        );
+      })()}
+
+      {tab === 'chat' && (() => {
+        const liveMessages = messagesQuery.data?.messages;
+        const displayedMessages = liveMessages ?? chatMessages;
+        const adminThread = threadsList.find((t) => t.kind === 'ADMIN');
+        const teacherThread = threadsList.find((t) => t.kind === 'TEACHER' || t.kind === 'STAFF');
+        const formatTime = (iso?: string) => {
+          if (!iso) return 'Just now';
+          const d = new Date(iso);
+          return Number.isNaN(d.getTime())
+            ? 'Just now'
+            : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        };
+
+        return (
+        <div className="flex h-full min-h-[500px] flex-1 flex-col overflow-hidden bg-gemini-elevated sm:flex-row">
+          {/* Left WhatsApp-style Conversation List */}
+          <div className="flex w-full shrink-0 flex-col border-b border-gemini-border bg-gemini-surfaceAlt sm:w-72 sm:border-b-0 sm:border-r">
+            <div className="flex h-16 shrink-0 items-center border-b border-gemini-border px-4">
+              <h1 className="google-sans-flex text-lg font-bold text-gemini-text">Chats</h1>
+            </div>
+
+            <div className="flex-1 space-y-1 overflow-y-auto p-2">
+              <button
+                type="button"
+                onClick={() => setActiveChannel('ADMIN')}
+                className={`flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left transition ${
+                  activeChannel === 'ADMIN'
+                    ? 'bg-gemini-pill text-gemini-pillText shadow-sm'
+                    : 'hover:bg-gemini-hover text-gemini-text'
+                }`}
+              >
+                <div
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
+                    activeChannel === 'ADMIN'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-purple-500/15 text-purple-600 dark:text-purple-300'
+                  }`}
+                >
+                  <Icon name="admin_panel_settings" size={20} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between">
+                    <span className="truncate text-sm font-semibold">School Admin</span>
+                  </div>
+                  <p
+                    className={`truncate text-xs ${
+                      activeChannel === 'ADMIN' ? 'text-white/80' : 'text-gemini-muted'
+                    }`}
+                  >
+                    {adminThread?.messages?.[0]?.body
+                      ? adminThread.messages[0].body.startsWith('[PHOTO:')
+                        ? '📷 Photo'
+                        : adminThread.messages[0].body
+                      : 'Office & fee support'}
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveChannel('TEACHER_STAFF')}
+                className={`flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left transition ${
+                  activeChannel === 'TEACHER_STAFF'
+                    ? 'bg-gemini-pill text-gemini-pillText shadow-sm'
+                    : 'hover:bg-gemini-hover text-gemini-text'
+                }`}
+              >
+                <div
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
+                    activeChannel === 'TEACHER_STAFF'
+                      ? 'bg-white/20 text-white'
+                      : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                  }`}
+                >
+                  <Icon name="school" size={20} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between">
+                    <span className="truncate text-sm font-semibold">Teacher / Staff</span>
+                  </div>
+                  <p
+                    className={`truncate text-xs ${
+                      activeChannel === 'TEACHER_STAFF' ? 'text-white/80' : 'text-gemini-muted'
+                    }`}
+                  >
+                    {teacherThread?.messages?.[0]?.body
+                      ? teacherThread.messages[0].body.startsWith('[PHOTO:')
+                        ? '📷 Photo'
+                        : teacherThread.messages[0].body
+                      : 'Classroom updates & care'}
+                  </p>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          {/* Right Active WhatsApp-style Chat Pane */}
+          <div className="flex min-h-0 flex-1 flex-col bg-gemini-bg">
+            {/* Chat Header */}
+            <div className="flex h-16 shrink-0 items-center justify-between border-b border-gemini-border bg-gemini-elevated px-5">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gemini-surface text-gemini-primary">
+                  <Icon
+                    name={activeChannel === 'ADMIN' ? 'admin_panel_settings' : 'school'}
+                    size={20}
+                  />
+                </div>
+                <div>
+                  <div className="text-sm font-bold text-gemini-text">
+                    {activeChannel === 'ADMIN' ? 'School Admin' : 'Teacher / Staff'}
+                    {activeThread?.student_name ? ` · ${activeThread.student_name}` : ''}
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] text-emerald-600 dark:text-emerald-400">
+                    <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                    <span>Both parents &amp; {activeChannel === 'ADMIN' ? 'Admin' : 'Teacher / Staff'}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Messages Area */}
+            <div className="flex-1 space-y-2.5 overflow-y-auto bg-gemini-surface/40 p-4">
+              {displayedMessages.length === 0 ? (
+                <div className="flex h-full items-center justify-center">
+                  <div className="rounded-2xl border border-gemini-border bg-gemini-elevated px-4 py-2 text-xs text-gemini-muted">
+                    No messages yet. Say hello!
+                  </div>
+                </div>
+              ) : (
+                displayedMessages.map((m) => (
+                  <div
+                    key={m.id}
+                    className={`flex flex-col ${m.is_mine ? 'items-end' : 'items-start'}`}
+                  >
+                    <div
+                      className={`max-w-[75%] rounded-2xl px-3.5 py-2 text-sm shadow-sm ${
+                        m.is_mine
+                          ? 'rounded-br-sm bg-gemini-pill text-white'
+                          : 'rounded-bl-sm border border-gemini-border bg-gemini-elevated text-gemini-text'
+                      }`}
+                    >
+                      <div
+                        className={`mb-0.5 flex items-center gap-1.5 text-[11px] font-semibold ${
+                          m.is_mine ? 'text-white/95' : 'text-gemini-primary'
+                        }`}
+                      >
+                        <span>{m.sender_name}</span>
+                        <span
+                          className={`rounded-full px-1.5 py-0.2 text-[9px] font-medium ${
+                            m.is_mine
+                              ? 'bg-white/20 text-white'
+                              : 'bg-gemini-surface text-gemini-muted'
+                          }`}
+                        >
+                          {m.sender_role}
+                        </span>
+                      </div>
+                      {(() => {
+                        if (m.body.startsWith('[PHOTO:')) {
+                          const endIdx = m.body.indexOf(']');
+                          if (endIdx > 7) {
+                            const url = m.body.slice(7, endIdx);
+                            const caption = m.body.slice(endIdx + 1).trim();
+                            return (
+                              <>
+                                <img
+                                  src={url}
+                                  alt="Shared photo"
+                                  className="mb-1.5 max-h-56 w-full rounded-xl object-cover"
+                                />
+                                {caption && <div className="leading-snug">{caption}</div>}
+                              </>
+                            );
+                          }
+                        }
+                        return <div className="leading-snug">{m.body}</div>;
+                      })()}
+                      <div
+                        className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
+                          m.is_mine ? 'text-white/75' : 'text-gemini-muted'
+                        }`}
+                      >
+                        <span>{formatTime(m.createdAt)}</span>
+                        {m.is_mine && <Icon name="done_all" size={13} />}
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {chatPhotoDraft && (
+              <div className="flex items-center gap-3 border-t border-gemini-border bg-gemini-surfaceAlt px-4 py-2">
+                <img src={chatPhotoDraft} alt="Preview" className="h-12 w-12 rounded-xl object-cover" />
+                <span className="flex-1 text-xs text-gemini-muted">Photo ready to send</span>
+                <button
+                  type="button"
+                  onClick={() => setChatPhotoDraft(null)}
+                  className="text-gemini-muted hover:text-allergy"
+                  aria-label="Remove photo"
+                >
+                  <Icon name="close" size={16} />
+                </button>
+              </div>
+            )}
+
+            {/* Single Bottom Input Bar */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void sendChatMessage(chatInput);
+              }}
+              className="flex items-center gap-2 border-t border-gemini-border bg-gemini-elevated px-4 py-3"
+            >
+              <input
+                ref={chatFileInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  e.target.value = '';
+                  try {
+                    const uploaded = await uploadMediaFile(file, 'PHOTO', 'PARENT');
+                    setChatPhotoDraft(uploaded.signed_url);
+                  } catch {
+                    // Ignore if upload fails in offline demo
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => chatFileInputRef.current?.click()}
+                aria-label="Attach photo"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gemini-surface text-gemini-primary transition hover:bg-gemini-hover"
+              >
+                <Icon name="photo_camera" size={19} />
+              </button>
+              <input
+                type="text"
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                placeholder={
+                  activeChannel === 'ADMIN'
+                    ? 'Type a message to School Admin...'
+                    : 'Type a message to Teacher / Staff...'
+                }
+                className="min-w-0 flex-1 rounded-full border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm text-gemini-text placeholder:text-gemini-muted focus:border-gemini-primary focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={sendingChat || (!chatInput.trim() && !chatPhotoDraft)}
+                aria-label="Send message"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gemini-pill text-white transition hover:opacity-90 disabled:opacity-50"
+              >
+                <Icon name="send" size={18} />
+              </button>
+            </form>
+          </div>
+        </div>
+        );
+      })()}
+
+      {tab === 'safety' && (
+        <div className="space-y-4">
+          <h1 className="google-sans-flex text-2xl font-normal">Parent Notes</h1>
+
+          {/* Parent Notes (Fixed Sections + Custom Notes) */}
+          <div className="space-y-4 rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-5">
+            <div className="flex items-center justify-between">
+              <div className="text-base font-semibold text-gemini-text">Parent Notes</div>
+            </div>
+
+            {/* Fixed Section 1: Allergies */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-gemini-border bg-gemini-elevated p-4">
+              <div>
+                <div className="text-xs font-semibold uppercase tracking-wider text-gemini-muted">Allergies</div>
+                <div className="mt-1.5">
+                  <AllergyBadge allergens={allergens} />
+                  {allergens.length === 0 && (
+                    <span className="text-xs text-gemini-muted">No allergies recorded.</span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModal('allergy')}
+                className="min-h-[38px] rounded-full bg-gemini-surface px-4 text-xs font-medium hover:bg-gemini-hover"
+              >
+                Edit
+              </button>
+            </div>
+
+            {/* Fixed Section 2: Weaknesses & Comfort Needs */}
+            <div className="rounded-2xl border border-gemini-border bg-gemini-elevated p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold uppercase tracking-wider text-gemini-muted">
+                  Weaknesses &amp; Comfort Needs
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditingFixedSection((cur) => (cur === 'weakness' ? null : 'weakness'))
+                  }
+                  className="rounded-full bg-gemini-surface px-3 py-1 text-xs font-medium hover:bg-gemini-hover"
+                >
+                  {editingFixedSection === 'weakness' ? 'Done' : 'Edit'}
+                </button>
+              </div>
+              {editingFixedSection === 'weakness' ? (
+                <textarea
+                  rows={2}
+                  value={weaknessNote}
+                  onChange={(e) => setWeaknessNote(e.target.value)}
+                  className="mt-2 w-full rounded-xl border border-gemini-border bg-gemini-surfaceAlt px-3 py-2 text-sm focus:border-gemini-primary focus:outline-none"
+                />
+              ) : (
+                <p className="mt-1.5 text-sm text-gemini-text">{weaknessNote || 'None added yet.'}</p>
+              )}
+            </div>
+
+            {/* Fixed Section 3: Likes & Care Preferences */}
+            <div className="rounded-2xl border border-gemini-border bg-gemini-elevated p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold uppercase tracking-wider text-gemini-muted">
+                  Likes &amp; Care Preferences
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditingFixedSection((cur) => (cur === 'prefs' ? null : 'prefs'))
+                  }
+                  className="rounded-full bg-gemini-surface px-3 py-1 text-xs font-medium hover:bg-gemini-hover"
+                >
+                  {editingFixedSection === 'prefs' ? 'Done' : 'Edit'}
+                </button>
+              </div>
+              {editingFixedSection === 'prefs' ? (
+                <textarea
+                  rows={2}
+                  value={carePrefsNote}
+                  onChange={(e) => setCarePrefsNote(e.target.value)}
+                  className="mt-2 w-full rounded-xl border border-gemini-border bg-gemini-surfaceAlt px-3 py-2 text-sm focus:border-gemini-primary focus:outline-none"
+                />
+              ) : (
+                <p className="mt-1.5 text-sm text-gemini-text">{carePrefsNote || 'None added yet.'}</p>
+              )}
+            </div>
+
+            {/* Custom Parent Notes */}
+            <div className="rounded-2xl border border-gemini-border bg-gemini-elevated p-4">
+              <div className="text-xs font-semibold uppercase tracking-wider text-gemini-muted">
+                Additional Notes for Teachers
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const text = newParentNote.trim();
+                  if (!text) return;
+                  const timeStr = new Date().toLocaleTimeString('en-US', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    hour12: true,
+                  });
+                  setParentNotes((prev) => [
+                    {
+                      id: `pn-${Date.now()}`,
+                      text,
+                      author: relationLabel,
+                      time: timeStr,
+                    },
+                    ...prev,
+                  ]);
+                  setNewParentNote('');
+                  notify('Parent note added.');
+                }}
+                className="mt-2.5 flex gap-2"
+              >
+                <input
+                  type="text"
+                  value={newParentNote}
+                  onChange={(e) => setNewParentNote(e.target.value)}
+                  placeholder="Add a note for teachers (e.g. slept late, extra water)..."
+                  className="min-w-0 flex-1 rounded-full border border-gemini-border bg-gemini-surfaceAlt px-4 py-2 text-sm focus:border-gemini-primary focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!newParentNote.trim()}
+                  className="rounded-full bg-gemini-pill px-4 py-2 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                >
+                  + Add Note
+                </button>
+              </form>
+
+              {parentNotes.length > 0 && (
+                <div className="mt-3 space-y-2">
+                  {parentNotes.map((n) => (
+                    <div
+                      key={n.id}
+                      className="flex items-start justify-between gap-2 rounded-2xl bg-gemini-surface px-3.5 py-2.5 text-sm"
+                    >
+                      <div>
+                        <div className="text-gemini-text">{n.text}</div>
+                        <div className="mt-0.5 font-mono text-[10px] text-gemini-muted">
+                          {n.author} · {n.time}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setParentNotes((prev) => prev.filter((item) => item.id !== n.id))
+                        }
+                        aria-label="Delete note"
+                        className="text-gemini-muted hover:text-allergy"
+                      >
+                        <Icon name="close" size={16} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
 
-      {tab === 'safety' && (
+      {tab === 'pickups' && (
         <div className="space-y-4">
-          <h1 className="google-sans-flex text-2xl font-normal">Allergies & Pickups</h1>
+          <h1 className="google-sans-flex text-2xl font-normal">Pickups</h1>
 
           {checkinPin && (
             <div className="rounded-3xl bg-gemini-pill p-5 text-gemini-pillText">
@@ -381,24 +1388,6 @@ export default function FamilyPortalPage() {
               </div>
             </div>
           )}
-
-          <div className="rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-5">
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="font-medium">Allergies</div>
-                <div className="mt-1">
-                  <AllergyBadge allergens={allergens} />
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setModal('allergy')}
-                className="min-h-[44px] rounded-full bg-gemini-surface px-4 text-xs font-medium hover:bg-gemini-hover"
-              >
-                Edit
-              </button>
-            </div>
-          </div>
 
           <div className="rounded-3xl border border-gemini-border bg-gemini-surfaceAlt p-5">
             <div className="flex items-center justify-between">
@@ -439,44 +1428,6 @@ export default function FamilyPortalPage() {
               Peanut and dairy items are automatically flagged for Samarth.
             </p>
           </div>
-        </div>
-      )}
-
-      {/* Modal: Report Absence */}
-      {modal === 'absence' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <form onSubmit={handleReportAbsence} className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-4xl bg-gemini-elevated p-6 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-medium">Report Absence</h3>
-              <button type="button" onClick={() => setModal(null)} className="flex h-9 w-9 items-center justify-center rounded-full bg-gemini-surface">
-                <Icon name="close" size={18} />
-              </button>
-            </div>
-            <div className="mt-4 space-y-3">
-              <input
-                type="date"
-                required
-                value={absenceForm.date}
-                onChange={(e) => setAbsenceForm({ ...absenceForm, date: e.target.value })}
-                className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 font-mono text-sm focus:outline-none"
-              />
-              <input
-                required
-                placeholder="Reason"
-                value={absenceForm.reason}
-                onChange={(e) => setAbsenceForm({ ...absenceForm, reason: e.target.value })}
-                className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
-              />
-            </div>
-            <div className="mt-5 flex gap-2">
-              <button type="button" onClick={() => setModal(null)} className="min-h-[48px] flex-1 rounded-full bg-gemini-surface text-sm font-medium">
-                Cancel
-              </button>
-              <button type="submit" className="min-h-[48px] flex-1 rounded-full bg-gemini-pill text-sm font-medium text-gemini-pillText">
-                Save
-              </button>
-            </div>
-          </form>
         </div>
       )}
 
@@ -554,54 +1505,6 @@ export default function FamilyPortalPage() {
               </button>
               <button type="submit" className="min-h-[48px] flex-1 rounded-full bg-allergy text-sm font-medium text-white">
                 Save
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Modal: Verify Student ID */}
-      {modal === 'link' && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <form onSubmit={handleLinkStudent} className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-4xl bg-gemini-elevated p-6 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-lg font-medium">Verify Student ID</h3>
-              <button type="button" onClick={() => setModal(null)} className="flex h-9 w-9 items-center justify-center rounded-full bg-gemini-surface">
-                <Icon name="close" size={18} />
-              </button>
-            </div>
-            <p className="mt-1 text-xs text-gemini-muted">
-              Enter your child&apos;s Student ID. A confirmation request will be sent to the school admin.
-            </p>
-            <div className="mt-4 space-y-3">
-              <input
-                required
-                placeholder="Student ID (e.g. STU1001)"
-                value={linkCode}
-                onChange={(e) => setLinkCode(e.target.value.toUpperCase())}
-                className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 font-mono text-sm focus:outline-none"
-              />
-              <div className="grid grid-cols-3 gap-1.5 rounded-full bg-gemini-surface p-1">
-                {(['FATHER', 'MOTHER', 'GUARDIAN'] as const).map((rel) => (
-                  <button
-                    key={rel}
-                    type="button"
-                    onClick={() => setLinkRelation(rel)}
-                    className={`min-h-[36px] rounded-full text-xs font-medium transition ${
-                      linkRelation === rel ? 'bg-gemini-pill text-gemini-pillText' : 'text-gemini-muted'
-                    }`}
-                  >
-                    {rel === 'FATHER' ? 'Father' : rel === 'MOTHER' ? 'Mother' : 'Guardian'}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="mt-5 flex gap-2">
-              <button type="button" onClick={() => setModal(null)} className="min-h-[48px] flex-1 rounded-full bg-gemini-surface text-sm font-medium">
-                Cancel
-              </button>
-              <button type="submit" className="min-h-[48px] flex-1 rounded-full bg-gemini-pill text-sm font-medium text-gemini-pillText">
-                Send Request
               </button>
             </div>
           </form>

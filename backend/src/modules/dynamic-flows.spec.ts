@@ -121,7 +121,7 @@ describe('Dynamic Multi-Module Flows', () => {
       const prisma = { withTenantContext: jest.fn((_c, fn) => fn(tx)) } as never;
       const audit = { logTx: jest.fn().mockResolvedValue({}) } as never;
 
-      const service = new FamilyService(prisma, audit, {} as never, {} as never, {} as never);
+      const service = new FamilyService(prisma, audit, {} as never, {} as never, {} as never, {} as never);
       const res = await service.requestStudentLink(ctx, { student_code: studentCode, relation });
 
       expect(res.status).toBe('PENDING_ADMIN_APPROVAL');

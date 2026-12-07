@@ -74,4 +74,14 @@ export class SuperAdminController {
   schoolData(@Tenant() ctx: TenantContext, @Query('orgId') orgId?: string) {
     return this.superAdminService.getSchoolData(ctx, orgId);
   }
+
+  @Post('schools/:orgId/enter')
+  @HttpCode(HttpStatus.OK)
+  enterSchool(
+    @Tenant() ctx: TenantContext,
+    @Param('orgId') orgId: string,
+    @Body() body?: { branch_id?: string },
+  ) {
+    return this.superAdminService.enterSchool(ctx, orgId, body?.branch_id);
+  }
 }

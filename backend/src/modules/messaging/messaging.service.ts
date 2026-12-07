@@ -17,12 +17,41 @@ export class MessagingService {
     private readonly notificationClient: NotificationClientService,
   ) {}
 
+  private allowedKindsForRole(role: string): ThreadKind[] {
+    if (role === 'TEACHER' || role === 'STAFF') {
+      return [ThreadKind.TEACHER, ThreadKind.STAFF];
+    }
+    return [ThreadKind.ADMIN];
+  }
+
   async listThreads(ctx: TenantContext) {
+    const allowedKinds = this.allowedKindsForRole(ctx.role);
+    const defaultKind = allowedKinds[0];
     return this.prisma.withTenantContext(ctx, async (tx) => {
-      const threads = await tx.thread.findMany({
+      const students = await tx.student.findMany({
         where: {
           organizationId: ctx.orgId,
           ...(ctx.branchId ? { branchId: ctx.branchId } : {}),
+          status: 'ACTIVE',
+        },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          branchId: true,
+          roomAssignments: {
+            where: { assignedTo: null },
+            include: { room: { select: { id: true, name: true } } },
+            take: 1,
+          },
+        },
+      });
+
+      let threads = await tx.thread.findMany({
+        where: {
+          organizationId: ctx.orgId,
+          ...(ctx.branchId ? { branchId: ctx.branchId } : {}),
+          kind: { in: allowedKinds },
         },
         include: {
           messages: {
@@ -33,7 +62,140 @@ export class MessagingService {
         },
         orderBy: { createdAt: 'desc' },
       });
-      return { threads };
+
+      // Automatically ensure each active student has a thread for this role's channel
+      for (const st of students) {
+        const hasThread = threads.some((t) => t.studentId === st.id);
+        if (!hasThread) {
+          await tx.thread.create({
+            data: {
+              organizationId: ctx.orgId,
+              branchId: st.branchId,
+              kind: defaultKind,
+              studentId: st.id,
+            },
+          });
+        }
+      }
+
+      threads = await tx.thread.findMany({
+        where: {
+          organizationId: ctx.orgId,
+          ...(ctx.branchId ? { branchId: ctx.branchId } : {}),
+          kind: { in: allowedKinds },
+        },
+        include: {
+          messages: {
+            where: { deletedAt: null },
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      const studentMap = new Map(
+        students.map((s) => [
+          s.id,
+          {
+            name: `${s.firstName} ${s.lastName}`.trim(),
+            roomName: s.roomAssignments[0]?.room?.name ?? null,
+          },
+        ]),
+      );
+
+      return {
+        threads: threads.map((t) => {
+          const info = t.studentId ? studentMap.get(t.studentId) : undefined;
+          return {
+            ...t,
+            student_name: info?.name ?? null,
+            room_name: info?.roomName ?? null,
+          };
+        }),
+      };
+    });
+  }
+
+  async getThreadMessages(ctx: TenantContext, threadId: string) {
+    const allowedKinds = this.allowedKindsForRole(ctx.role);
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const thread = await tx.thread.findFirst({
+        where: {
+          id: threadId,
+          organizationId: ctx.orgId,
+          kind: { in: allowedKinds },
+        },
+      });
+      if (!thread) {
+        throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Thread not found.');
+      }
+
+      const messages = await tx.message.findMany({
+        where: { threadId, deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+      });
+
+      const senderIds = Array.from(new Set(messages.map((m) => m.senderId)));
+      const senders = senderIds.length
+        ? await tx.user.findMany({
+            where: { id: { in: senderIds } },
+            select: {
+              id: true,
+              fullName: true,
+              memberships: {
+                where: { organizationId: ctx.orgId },
+                select: { role: true },
+                take: 1,
+              },
+            },
+          })
+        : [];
+
+      const guardianships =
+        senderIds.length && thread.studentId
+          ? await tx.guardianship.findMany({
+              where: {
+                studentId: thread.studentId,
+                guardianId: { in: senderIds },
+              },
+              select: { guardianId: true, relation: true },
+            })
+          : [];
+      const relationByUserId = new Map(
+        guardianships.map((g) => [g.guardianId, g.relation]),
+      );
+
+      const formatRoleLabel = (role: string, userId: string) => {
+        const rel = relationByUserId.get(userId);
+        if (rel) return rel.charAt(0) + rel.slice(1).toLowerCase();
+        if (role === 'BRANCH_ADMIN' || role === 'HQ_SUPER_ADMIN') return 'Admin';
+        if (role === 'TEACHER') return 'Teacher';
+        if (role === 'STAFF') return 'Staff';
+        return 'Parent';
+      };
+
+      const senderMap = new Map(
+        senders.map((u) => [
+          u.id,
+          {
+            name: u.fullName,
+            role: formatRoleLabel(u.memberships[0]?.role ?? 'PARENT', u.id),
+          },
+        ]),
+      );
+
+      return {
+        messages: messages.map((m) => {
+          const info = senderMap.get(m.senderId);
+          return {
+            ...m,
+            sender_name: info?.name ?? 'User',
+            sender_role: info?.role ?? 'Parent',
+            is_mine: m.senderId === ctx.userId,
+          };
+        }),
+      };
     });
   }
 
@@ -357,8 +519,14 @@ export class MessagingService {
       });
 
       const visible = items.filter((item) => {
+        const payload = (item.payload ?? {}) as {
+          audiences?: string[];
+          cancelled?: boolean;
+          scheduled_at?: string | null;
+        };
         if (ctx.role === 'HQ_SUPER_ADMIN' || ctx.role === 'BRANCH_ADMIN') return true;
-        const payload = (item.payload ?? {}) as { audiences?: string[] };
+        if (payload.cancelled) return false;
+        if (payload.scheduled_at && new Date(payload.scheduled_at) > new Date()) return false;
         const audiences = Array.isArray(payload.audiences) ? payload.audiences : [];
         return audiences.includes(ctx.role) || (ctx.role === 'STAFF' && audiences.includes('TEACHER'));
       });
@@ -369,6 +537,75 @@ export class MessagingService {
           created_at: i.createdAt,
           ...(i.payload as Record<string, unknown>),
         })),
+      };
+    });
+  }
+
+  async rescheduleBroadcast(ctx: TenantContext, id: string, scheduledAt: string) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const existing = await tx.feedItem.findFirst({
+        where: { id, organizationId: ctx.orgId, type: 'BROADCAST' },
+      });
+      if (!existing) {
+        throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Broadcast not found.');
+      }
+
+      const prevPayload = (existing.payload ?? {}) as Record<string, unknown>;
+      const nextPayload = {
+        ...prevPayload,
+        scheduled_at: scheduledAt,
+        cancelled: false,
+      };
+
+      const updated = await tx.feedItem.update({
+        where: { id: existing.id },
+        data: { payload: nextPayload as Prisma.InputJsonValue },
+      });
+
+      await this.audit.logTx(tx, ctx, {
+        entityType: 'feed_item',
+        entityId: updated.id,
+        action: 'BROADCAST_RESCHEDULED',
+        afterState: { scheduled_at: scheduledAt },
+      });
+
+      return {
+        id: updated.id,
+        created_at: updated.createdAt,
+        ...(updated.payload as Record<string, unknown>),
+      };
+    });
+  }
+
+  async cancelBroadcast(ctx: TenantContext, id: string) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const existing = await tx.feedItem.findFirst({
+        where: { id, organizationId: ctx.orgId, type: 'BROADCAST' },
+      });
+      if (!existing) {
+        throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Broadcast not found.');
+      }
+
+      const prevPayload = (existing.payload ?? {}) as Record<string, unknown>;
+      const nextPayload = {
+        ...prevPayload,
+        cancelled: true,
+      };
+
+      const updated = await tx.feedItem.update({
+        where: { id: existing.id },
+        data: { payload: nextPayload as Prisma.InputJsonValue },
+      });
+
+      await this.audit.logTx(tx, ctx, {
+        entityType: 'feed_item',
+        entityId: updated.id,
+        action: 'BROADCAST_CANCELLED',
+      });
+
+      return {
+        id: updated.id,
+        cancelled: true,
       };
     });
   }

@@ -85,7 +85,7 @@ describe('Safety & Offline Sync Rules', () => {
     const prisma = {
       withTenantContext: jest.fn((_c, fn) => fn(tx)),
     } as never;
-    const service = new ClassroomService(prisma, {} as never, {} as never);
+    const service = new ClassroomService(prisma, {} as never, {} as never, {} as never);
 
     await expect(
       service.batchActivities(ctx, {

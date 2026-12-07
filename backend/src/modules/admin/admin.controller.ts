@@ -227,4 +227,17 @@ export class AdminController {
   deleteCalendarEvent(@Tenant() ctx: TenantContext, @Param('id') id: string) {
     return this.adminService.deleteCalendarEvent(ctx, id);
   }
+
+  @Get('settings')
+  getSettings(@Tenant() ctx: TenantContext) {
+    return this.adminService.getAcademySettings(ctx);
+  }
+
+  @Patch('settings')
+  updateSettings(
+    @Tenant() ctx: TenantContext,
+    @Body() body: Record<string, unknown>,
+  ) {
+    return this.adminService.updateAcademySettings(ctx, body);
+  }
 }
