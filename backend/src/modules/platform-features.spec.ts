@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { ApiException } from '../common/errors/api-error';
 import { verifyJwt } from '../common/security/crypto.util';
 import { StorageService } from '../common/storage/storage.service';
@@ -58,19 +58,20 @@ describe('Platform Features — Storage, Classroom Media, Broadcasts, Super Admi
   });
 
   describe('MediaUploadUrlSchema & ClassroomService media/activities', () => {
-    it('validates allowed MIME types and rejects unsafe content types', () => {
+    it.each([
+      ['PHOTO' as const, 'image/png', 'png'],
+      ['VIDEO' as const, 'video/mp4', 'mp4'],
+      ['DOCUMENT' as const, 'application/pdf', 'pdf'],
+    ])('validates %s upload with %s and rejects unsafe MIME types', (kind, contentType, ext) => {
+      const filename = `file-${randomInt(100, 999)}.${ext}`;
       expect(
-        MediaUploadUrlSchema.parse({
-          filename: 'photo.png',
-          kind: 'PHOTO',
-          content_type: 'image/png',
-        }),
-      ).toEqual({ filename: 'photo.png', kind: 'PHOTO', content_type: 'image/png' });
+        MediaUploadUrlSchema.parse({ filename, kind, content_type: contentType }),
+      ).toEqual({ filename, kind, content_type: contentType });
 
       expect(() =>
         MediaUploadUrlSchema.parse({
-          filename: 'virus.exe',
-          kind: 'DOCUMENT',
+          filename: `bad-${randomInt(10, 99)}.exe`,
+          kind,
           content_type: 'application/x-msdownload',
         }),
       ).toThrow();

@@ -47,15 +47,22 @@ describe('Platform Frontend General Tests', () => {
     expect(secondHeaders.get('Content-Type')).toBe('application/json');
   });
 
-  it('uploadMediaFile runs 3-step upload-url -> PUT -> complete flow', async () => {
+  it.each([
+    ['PHOTO' as const, 'image/png', 'photo.png'],
+    ['VIDEO' as const, 'video/mp4', 'clip.mp4'],
+    ['DOCUMENT' as const, 'application/pdf', 'cert.pdf'],
+  ])('uploadMediaFile runs 3-step upload-url -> PUT -> complete flow for %s', async (kind, mime, name) => {
+    const mediaId = `m-${Math.floor(Math.random() * 10000)}`;
+    const putUrl = `https://r2.test/put-${mediaId}`;
+    const getUrl = `https://r2.test/get-${mediaId}`;
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce({
         ok: true,
         status: 201,
         json: async () => ({
-          media_id: 'm-123',
-          upload_url: 'https://r2.test/put-here',
+          media_id: mediaId,
+          upload_url: putUrl,
           expires_in_seconds: 900,
         }),
       })
@@ -64,19 +71,19 @@ describe('Platform Frontend General Tests', () => {
         ok: true,
         status: 202,
         json: async () => ({
-          media_id: 'm-123',
+          media_id: mediaId,
           status: 'READY',
-          signed_url: 'https://r2.test/get-here',
+          signed_url: getUrl,
         }),
       });
     vi.stubGlobal('fetch', fetchMock);
 
-    const file = new File(['hello'], 'photo.png', { type: 'image/png' });
-    const res = await uploadMediaFile(file, 'PHOTO', 'TEACHER');
+    const file = new File(['payload'], name, { type: mime });
+    const res = await uploadMediaFile(file, kind, 'TEACHER');
 
-    expect(res).toEqual({ media_id: 'm-123', signed_url: 'https://r2.test/get-here' });
+    expect(res).toEqual({ media_id: mediaId, signed_url: getUrl });
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    expect(fetchMock.mock.calls[1][0]).toBe('https://r2.test/put-here');
+    expect(fetchMock.mock.calls[1][0]).toBe(putUrl);
     expect(fetchMock.mock.calls[1][1].method).toBe('PUT');
   });
 
