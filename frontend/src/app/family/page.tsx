@@ -57,6 +57,44 @@ export default function FamilyPortalPage() {
     { id: 'm1', sender_name: 'Ms. Anjali Verma', sender_role: 'TEACHER', body: 'Good morning! Your child settled in happily.' },
   ]);
 
+  const statusQuery = useQuery({
+    queryKey: ['family-status'],
+    queryFn: () =>
+      apiFetch<{
+        children: Array<{
+          student_id: string;
+          first_name: string;
+          last_name: string;
+          room: string | null;
+          class_code?: string | null;
+          relation?: string;
+          allergens?: string[];
+          status: string;
+          since: string | null;
+        }>;
+      }>('/family/status', { roleOverride: 'PARENT' }),
+    retry: false,
+  });
+
+  const primaryChild = statusQuery.data?.children?.[0] ?? null;
+  const childFullName = primaryChild
+    ? `${primaryChild.first_name} ${primaryChild.last_name}`.trim()
+    : 'Samarth Yadav';
+  const childRoomLabel = primaryChild?.room
+    ? `${primaryChild.room}${primaryChild.class_code ? ` (${primaryChild.class_code})` : ''}`
+    : 'Unassigned';
+  const childStatusLabel =
+    primaryChild?.status === 'CHECK_IN' || primaryChild?.status === 'TRANSFER_IN'
+      ? 'In Class'
+      : primaryChild?.status === 'CHECK_OUT'
+        ? 'Checked Out'
+        : primaryChild?.status === 'ABSENT'
+          ? 'Absent'
+          : primaryChild
+            ? 'Not Checked In'
+            : 'In Room';
+  const childAllergens = primaryChild ? (primaryChild.allergens ?? []) : allergens;
+
   const feedQuery = useQuery({
     queryKey: ['family-feed'],
     queryFn: () =>
@@ -332,22 +370,31 @@ export default function FamilyPortalPage() {
       studioActions={studioActions}
       rightBanner={
         <div className="rounded-2xl bg-amber-50 p-3.5 text-xs text-amber-950 dark:bg-amber-950/50 dark:text-amber-100">
-          <div className="font-medium">Samarth Yadav · Checked In</div>
-          <p className="mt-1 opacity-80">Demo Room since 08:42 AM</p>
+          <div className="font-medium">
+            {childFullName} · {childStatusLabel}
+          </div>
+          <p className="mt-1 opacity-80">
+            {primaryChild ? childRoomLabel : 'Demo Room'}
+            {primaryChild?.since
+              ? ` since ${new Date(primaryChild.since).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}`
+              : ''}
+          </p>
         </div>
       }
       leftRail={
         <div className="space-y-4">
           <div className="rounded-2xl bg-gemini-elevated p-3.5">
-            <div className="flex items-center justify-between">
-              <span className="font-medium">Samarth Yadav</span>
-              <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-                In Room
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate font-medium">{childFullName}</span>
+              <span className="shrink-0 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                {childStatusLabel}
               </span>
             </div>
-            <div className="mt-1 text-xs text-gemini-muted">Demo Room · {relationLabel}</div>
+            <div className="mt-1 text-xs text-gemini-muted">
+              {primaryChild ? childRoomLabel : 'Demo Room'} · {relationLabel}
+            </div>
             <div className="mt-2">
-              <AllergyBadge allergens={allergens} />
+              <AllergyBadge allergens={childAllergens} />
             </div>
           </div>
 

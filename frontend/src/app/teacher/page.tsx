@@ -120,7 +120,65 @@ export default function TeacherPortalPage() {
         setSelectedIds([]);
       })
       .catch(() => undefined);
-  }, [activeRoomId]);
+
+    apiFetch<{
+      activities: Array<{
+        id: string;
+        type: string;
+        occurred_at: string;
+        author_name?: string;
+        data?: Record<string, unknown>;
+        student_names?: string[];
+        photo_url?: string | null;
+        video_url?: string | null;
+      }>;
+    }>(`/activities?room_id=${activeRoomId}`, { roleOverride: 'TEACHER' })
+      .then((res) => {
+        const fetched = res.activities ?? [];
+        const mapped = fetched.map((a) => {
+          const d = a.data ?? {};
+          const isAll = d.audience_mode === 'ALL';
+          const names = a.student_names ?? [];
+          const audience = isAll
+            ? 'All Class'
+            : names.length > 0
+              ? `Tagged: ${names.join(', ')}`
+              : 'All Class';
+          const typeLabel =
+            a.type === 'PHOTO' || a.photo_url || a.video_url
+              ? 'Photo'
+              : a.type === 'NOTE'
+                ? 'Today Plan'
+                : a.type;
+          return {
+            id: a.id,
+            room: activeRoom,
+            type: typeLabel,
+            title:
+              typeof d.title === 'string' && d.title
+                ? d.title
+                : a.author_name
+                  ? `${typeLabel} · ${a.author_name}`
+                  : typeLabel,
+            notes: typeof d.notes === 'string' ? d.notes : '',
+            audience,
+            isAllClass: isAll,
+            time: new Date(a.occurred_at).toLocaleTimeString('en-US', {
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: true,
+            }),
+            ...(a.photo_url ? { photoUrl: a.photo_url } : {}),
+            ...(a.video_url ? { videoUrl: a.video_url } : {}),
+          };
+        });
+        setRoomFeedItems((prev) => [
+          ...mapped,
+          ...prev.filter((item) => item.room !== activeRoom),
+        ]);
+      })
+      .catch(() => undefined);
+  }, [activeRoomId, activeRoom]);
 
   const [incidentModalOpen, setIncidentModalOpen] = useState(false);
   const [incidentForm, setIncidentForm] = useState({
@@ -130,6 +188,15 @@ export default function TeacherPortalPage() {
     action_taken: '',
   });
   const [activityModalOpen, setActivityModalOpen] = useState(false);
+  const [mediaModalOpen, setMediaModalOpen] = useState(false);
+  const [mediaAudience, setMediaAudience] = useState<'ALL' | 'SELECTED'>('ALL');
+  const [mediaStudentSearch, setMediaStudentSearch] = useState('');
+  const [mediaStudentIds, setMediaStudentIds] = useState<string[]>([]);
+  const [mediaFile, setMediaFile] = useState<File | null>(null);
+  const [mediaPreviewUrl, setMediaPreviewUrl] = useState('');
+  const [mediaIsVideo, setMediaIsVideo] = useState(false);
+  const [mediaCaption, setMediaCaption] = useState('');
+  const [mediaUploading, setMediaUploading] = useState(false);
   const [studentDropdownOpen, setStudentDropdownOpen] = useState(false);
   const [roomFeedFilter, setRoomFeedFilter] = useState<'ALL' | 'PHOTOS' | 'ACTIVITIES'>('ALL');
   const [quickPostText, setQuickPostText] = useState('');
@@ -401,12 +468,14 @@ export default function TeacherPortalPage() {
       label: 'Add Photo',
       icon: 'photo_camera',
       onClick: () => {
-        setActivityForm((prev) => ({
-          ...prev,
-          type: 'Photo',
-          audience_mode: selectedIds.length > 0 ? 'SELECTED' : 'ALL',
-        }));
-        setActivityModalOpen(true);
+        setMediaAudience(selectedIds.length > 0 ? 'SELECTED' : 'ALL');
+        setMediaStudentIds(selectedIds);
+        setMediaStudentSearch('');
+        setMediaFile(null);
+        setMediaPreviewUrl('');
+        setMediaIsVideo(false);
+        setMediaCaption('');
+        setMediaModalOpen(true);
       },
     },
     { id: 'incident', label: 'Report Incident', icon: 'report', iconColor: 'text-allergy', onClick: () => setIncidentModalOpen(true) },
@@ -1021,7 +1090,16 @@ export default function TeacherPortalPage() {
           />
           <button
             type="button"
-            onClick={() => quickFileRef.current?.click()}
+            onClick={() => {
+              setMediaAudience(selectedIds.length > 0 ? 'SELECTED' : 'ALL');
+              setMediaStudentIds(selectedIds);
+              setMediaStudentSearch('');
+              setMediaFile(null);
+              setMediaPreviewUrl('');
+              setMediaIsVideo(false);
+              setMediaCaption('');
+              setMediaModalOpen(true);
+            }}
             aria-label="Share photo or video"
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gemini-surface text-gemini-primary transition hover:bg-gemini-hover"
           >
@@ -1102,6 +1180,240 @@ export default function TeacherPortalPage() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Separate Share Photo / Video Modal (All Class or Particular Student with Search) */}
+      {mediaModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!mediaFile) {
+                showBanner('error', 'Please select a photo or video.');
+                return;
+              }
+              const isAll = mediaAudience === 'ALL';
+              const targetStudents = isAll
+                ? roster
+                : roster.filter((r) => mediaStudentIds.includes(r.id));
+              const targetIds = targetStudents.map((s) => s.id);
+              if (targetIds.length === 0) {
+                showBanner('error', 'Select at least one student.');
+                return;
+              }
+              const effectiveRoomId = activeRoomId ?? roomIdMap[activeRoom] ?? null;
+              if (!effectiveRoomId) {
+                showBanner('error', 'Please select a classroom first.');
+                return;
+              }
+
+              setMediaUploading(true);
+              try {
+                const uploaded = await uploadMediaFile(
+                  mediaFile,
+                  mediaIsVideo ? 'VIDEO' : 'PHOTO',
+                  'TEACHER',
+                );
+                const itemTitle = mediaIsVideo ? 'Classroom Video' : 'Classroom Photo';
+                const notes = mediaCaption.trim() || itemTitle;
+
+                await apiFetch('/activities/batch', {
+                  method: 'POST',
+                  roleOverride: 'TEACHER',
+                  body: JSON.stringify({
+                    student_ids: targetIds,
+                    room_id: effectiveRoomId,
+                    type: 'PHOTO',
+                    data: {
+                      title: itemTitle,
+                      notes,
+                      audience_mode: isAll ? 'ALL' : 'SELECTED',
+                      ...(mediaIsVideo
+                        ? { video_url: uploaded.signed_url }
+                        : { photo_url: uploaded.signed_url }),
+                    },
+                    media_ids: [uploaded.media_id],
+                    visibility: 'FAMILY',
+                  }),
+                });
+
+                const audienceLabel = isAll
+                  ? 'All Class'
+                  : `Tagged: ${targetStudents.map((s) => s.name).join(', ')}`;
+
+                setRoomFeedItems((prev) => [
+                  {
+                    id: `rf-${Date.now()}`,
+                    room: activeRoom,
+                    type: 'Photo',
+                    title: itemTitle,
+                    notes,
+                    audience: audienceLabel,
+                    isAllClass: isAll,
+                    time: new Date().toLocaleTimeString('en-US', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      hour12: true,
+                    }),
+                    ...(mediaIsVideo
+                      ? { videoUrl: uploaded.signed_url }
+                      : { photoUrl: uploaded.signed_url }),
+                  },
+                  ...prev,
+                ]);
+                setMediaModalOpen(false);
+                showBanner('ok', `Shared to ${audienceLabel}.`);
+              } catch (err) {
+                showBanner('error', err instanceof Error ? err.message : 'Media upload failed.');
+              } finally {
+                setMediaUploading(false);
+              }
+            }}
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-4xl bg-gemini-elevated p-6 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-medium">Share Photo or Video</h3>
+              <button
+                type="button"
+                onClick={() => setMediaModalOpen(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-gemini-surface hover:bg-gemini-hover"
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3.5">
+              {/* All Class vs Particular Student(s) */}
+              <div className="rounded-2xl border border-gemini-border bg-gemini-surfaceAlt p-3">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-xs font-medium text-gemini-muted">Send To</span>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setMediaAudience('ALL')}
+                      className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                        mediaAudience === 'ALL'
+                          ? 'bg-gemini-pill text-gemini-pillText'
+                          : 'bg-gemini-surface text-gemini-muted'
+                      }`}
+                    >
+                      All Class ({roster.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMediaAudience('SELECTED')}
+                      className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                        mediaAudience === 'SELECTED'
+                          ? 'bg-gemini-pill text-gemini-pillText'
+                          : 'bg-gemini-surface text-gemini-muted'
+                      }`}
+                    >
+                      Particular Student ({mediaStudentIds.length})
+                    </button>
+                  </div>
+                </div>
+
+                {mediaAudience === 'SELECTED' && (
+                  <div className="space-y-2 pt-1">
+                    <div className="flex items-center gap-2 rounded-xl border border-gemini-border bg-gemini-bg px-3 py-1.5">
+                      <Icon name="search" size={16} className="text-gemini-muted" />
+                      <input
+                        type="text"
+                        value={mediaStudentSearch}
+                        onChange={(e) => setMediaStudentSearch(e.target.value)}
+                        placeholder="Search student by name..."
+                        className="w-full bg-transparent text-xs focus:outline-none"
+                      />
+                    </div>
+                    <div className="max-h-40 space-y-1 overflow-y-auto pr-1">
+                      {roster
+                        .filter((s) =>
+                          s.name.toLowerCase().includes(mediaStudentSearch.trim().toLowerCase()),
+                        )
+                        .map((s) => {
+                          const checked = mediaStudentIds.includes(s.id);
+                          return (
+                            <label
+                              key={s.id}
+                              className="flex cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-xs hover:bg-gemini-surface"
+                            >
+                              <span className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setMediaStudentIds((prev) =>
+                                      prev.includes(s.id)
+                                        ? prev.filter((id) => id !== s.id)
+                                        : [...prev, s.id],
+                                    )
+                                  }
+                                />
+                                <span className="font-medium">{s.name}</span>
+                              </span>
+                              <span className="text-[10px] text-gemini-muted">{s.status}</span>
+                            </label>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* File Picker + Preview */}
+              <div className="space-y-2 rounded-2xl border border-gemini-border bg-gemini-surfaceAlt p-3">
+                <label className="block text-xs font-medium text-gemini-muted">
+                  Choose Photo or Video
+                </label>
+                <input
+                  type="file"
+                  accept="image/*,video/*"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setMediaFile(file);
+                    setMediaIsVideo(file.type.startsWith('video/'));
+                    setMediaPreviewUrl(URL.createObjectURL(file));
+                  }}
+                  className="w-full text-xs text-gemini-muted"
+                />
+                {mediaPreviewUrl && (
+                  <div className="overflow-hidden rounded-xl border border-gemini-border bg-black/5">
+                    {mediaIsVideo ? (
+                      <video src={mediaPreviewUrl} controls className="max-h-48 w-full" />
+                    ) : (
+                      <img src={mediaPreviewUrl} alt="Preview" className="max-h-48 w-full object-cover" />
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <input
+                placeholder="Caption or note (optional)..."
+                value={mediaCaption}
+                onChange={(e) => setMediaCaption(e.target.value)}
+                className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
+              />
+            </div>
+
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setMediaModalOpen(false)}
+                className="min-h-[44px] flex-1 rounded-full bg-gemini-surface text-sm font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={mediaUploading || !mediaFile}
+                className="min-h-[44px] flex-1 rounded-full bg-gemini-pill text-sm font-medium text-gemini-pillText disabled:opacity-50"
+              >
+                {mediaUploading ? 'Uploading...' : 'Share'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

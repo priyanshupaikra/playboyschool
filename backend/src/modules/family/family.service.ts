@@ -284,6 +284,7 @@ export class FamilyService {
           const student = await tx.student.findUnique({
             where: { id: link.studentId },
             include: {
+              allergies: true,
               roomAssignments: {
                 where: { assignedTo: null },
                 include: { room: true },
@@ -296,11 +297,19 @@ export class FamilyService {
             orderBy: { occurredAt: 'desc' },
           });
 
+          const roomObj = student?.roomAssignments[0]?.room ?? null;
+          const allergens = Array.from(
+            new Set((student?.allergies ?? []).flatMap((a) => a.allergens)),
+          );
+
           return {
             student_id: link.studentId,
             first_name: student?.firstName ?? '',
             last_name: student?.lastName ?? '',
-            room: student?.roomAssignments[0]?.room?.name ?? null,
+            room: roomObj?.name ?? null,
+            class_code: roomObj?.classCode ?? null,
+            relation: link.relation,
+            allergens,
             status: latestEv?.type ?? 'NOT_CHECKED_IN',
             since: latestEv?.occurredAt ?? null,
           };

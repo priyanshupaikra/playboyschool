@@ -168,10 +168,77 @@ export class ClassroomService {
           ...(filters.type ? { type: filters.type } : {}),
           deletedAt: null,
         },
+        include: {
+          student: { select: { firstName: true, lastName: true } },
+          media: { include: { media: true } },
+        },
         orderBy: { occurredAt: 'desc' },
-        take: 100,
+        take: 150,
       });
-      return { activities };
+
+      const staffIds = Array.from(new Set(activities.map((a) => a.staffId)));
+      const staffUsers = staffIds.length
+        ? await tx.user.findMany({
+            where: { id: { in: staffIds } },
+            select: { id: true, fullName: true },
+          })
+        : [];
+      const staffMap = new Map(staffUsers.map((u) => [u.id, u.fullName]));
+
+      // Group batch activities (same clientEventId) so "All Class" posts show once in room feed
+      const grouped = new Map<
+        string,
+        {
+          id: string;
+          type: string;
+          room_id: string;
+          occurred_at: Date;
+          author_name: string;
+          data: Record<string, unknown>;
+          student_names: string[];
+          photo_url: string | null;
+          video_url: string | null;
+        }
+      >();
+
+      for (const act of activities) {
+        const key = `${act.clientEventId}:${act.type}`;
+        const studentName = `${act.student.firstName} ${act.student.lastName}`.trim();
+        const existing = grouped.get(key);
+        if (existing) {
+          if (!existing.student_names.includes(studentName)) {
+            existing.student_names.push(studentName);
+          }
+          continue;
+        }
+
+        const data = (act.data ?? {}) as Record<string, unknown>;
+        let photoUrl = typeof data.photo_url === 'string' ? data.photo_url : null;
+        let videoUrl = typeof data.video_url === 'string' ? data.video_url : null;
+
+        for (const am of act.media) {
+          const signed = await this.storage.getSignedDownloadUrl(am.media.s3Key, 900);
+          if (am.media.kind === 'VIDEO') {
+            videoUrl = signed;
+          } else {
+            photoUrl = signed;
+          }
+        }
+
+        grouped.set(key, {
+          id: act.id,
+          type: act.type,
+          room_id: act.roomId,
+          occurred_at: act.occurredAt,
+          author_name: staffMap.get(act.staffId) ?? 'Class Teacher',
+          data,
+          student_names: [studentName],
+          photo_url: photoUrl,
+          video_url: videoUrl,
+        });
+      }
+
+      return { activities: Array.from(grouped.values()) };
     });
   }
 
