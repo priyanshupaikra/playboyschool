@@ -16,8 +16,19 @@ async function bootstrap() {
 
   app.setGlobalPrefix('api/v1');
   app.useGlobalFilters(new ApiExceptionFilter());
+  const allowedOrigins = (process.env.CORS_ORIGIN?.split(',') ?? ['http://localhost:3001'])
+    .map((o) => {
+      const trimmed = o.trim();
+      try {
+        return new URL(trimmed).origin;
+      } catch {
+        return trimmed.replace(/\/+$/, '');
+      }
+    })
+    .filter(Boolean);
+
   app.enableCors({
-    origin: process.env.CORS_ORIGIN?.split(',') ?? ['http://localhost:3001'],
+    origin: allowedOrigins,
     credentials: true,
   });
 
