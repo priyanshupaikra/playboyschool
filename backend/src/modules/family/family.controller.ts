@@ -17,6 +17,11 @@ import { Roles } from '../../common/guards/rbac.guard';
 import { TenantContext } from '../../common/middleware/tenant-context.middleware';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import {
+  CreateRazorpayOrderSchema,
+  VerifyPaymentSchema,
+  VerifyRazorpayPaymentSchema,
+} from '../billing/billing.schemas';
+import {
   AttachPaymentMethodSchema,
   CreateImmunizationSchema,
   CreatePickupSchema,
@@ -141,6 +146,55 @@ export class FamilyController {
     @Body(new ZodValidationPipe(PayInvoiceSchema)) body: ReturnType<typeof PayInvoiceSchema.parse>,
   ) {
     return this.familyService.payFamilyInvoice(ctx, id, idempotencyKey, body);
+  }
+
+  @Get('billing/gateway')
+  billingGateway() {
+    return this.familyService.getActiveGateway();
+  }
+
+  @Post('billing/invoices/:id/payment/order')
+  @HttpCode(HttpStatus.CREATED)
+  createPaymentOrder(
+    @Tenant() ctx: TenantContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(CreateRazorpayOrderSchema))
+    body: ReturnType<typeof CreateRazorpayOrderSchema.parse>,
+  ) {
+    return this.familyService.createFamilyPaymentOrder(ctx, id, body.amount_minor);
+  }
+
+  @Post('billing/invoices/:id/payment/verify')
+  @HttpCode(HttpStatus.OK)
+  verifyPayment(
+    @Tenant() ctx: TenantContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(VerifyPaymentSchema))
+    body: ReturnType<typeof VerifyPaymentSchema.parse>,
+  ) {
+    return this.familyService.verifyFamilyPayment(ctx, id, body);
+  }
+
+  @Post('billing/invoices/:id/razorpay/order')
+  @HttpCode(HttpStatus.CREATED)
+  createRazorpayOrder(
+    @Tenant() ctx: TenantContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(CreateRazorpayOrderSchema))
+    body: ReturnType<typeof CreateRazorpayOrderSchema.parse>,
+  ) {
+    return this.familyService.createFamilyRazorpayOrder(ctx, id, body.amount_minor);
+  }
+
+  @Post('billing/invoices/:id/razorpay/verify')
+  @HttpCode(HttpStatus.OK)
+  verifyRazorpayPayment(
+    @Tenant() ctx: TenantContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(VerifyRazorpayPaymentSchema))
+    body: ReturnType<typeof VerifyRazorpayPaymentSchema.parse>,
+  ) {
+    return this.familyService.verifyFamilyRazorpayPayment(ctx, id, body);
   }
 
   @Post('billing/payment-methods')

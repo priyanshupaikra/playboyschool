@@ -7,6 +7,8 @@ import React, { useEffect, useState } from 'react';
 import { Icon } from '../../components/Icon';
 import { NotebookShell, StudioAction } from '../../components/NotebookShell';
 import { apiFetch, getSession, uploadMediaFile } from '../../lib/api';
+import { openCashfreeCheckout } from '../../lib/cashfree';
+import { openRazorpayCheckout } from '../../lib/razorpay';
 
 const StaffChatInbox = dynamic(
   () => import('../../components/StaffChatInbox').then((m) => m.StaffChatInbox),
@@ -106,6 +108,8 @@ interface InvoiceItem {
   student_id: string;
   status: string;
   total_minor: number;
+  paid_minor?: number;
+  balance_minor?: number;
   currency: string;
   due_date: string;
 }
@@ -318,8 +322,115 @@ export default function AdminPortalPage() {
         roleOverride: 'BRANCH_ADMIN',
       }),
     enabled: authorized,
+    refetchInterval: 15000,
     retry: false,
   });
+
+  const gatewayQuery = useQuery({
+    queryKey: ['billing-gateway'],
+    queryFn: () =>
+      apiFetch<{ gateway: 'cashfree' | 'razorpay' }>('/billing/gateway', {
+        roleOverride: 'BRANCH_ADMIN',
+      }),
+    enabled: authorized,
+    retry: false,
+  });
+  const activeGateway = gatewayQuery.data?.gateway ?? 'cashfree';
+  const gatewayLabel = activeGateway === 'cashfree' ? 'Cashfree' : 'Razorpay';
+
+  const [payingInvoiceId, setPayingInvoiceId] = useState<string | null>(null);
+
+  const handleCollectFee = async (invoiceId: string, studentLabel: string, amountMinor: number) => {
+    setPayingInvoiceId(invoiceId);
+    try {
+      await apiFetch(`/billing/invoices/${invoiceId}/collect`, {
+        method: 'POST',
+        roleOverride: 'BRANCH_ADMIN',
+        body: JSON.stringify({ method: 'CASH', amount_minor: amountMinor }),
+      });
+      setCollectedInvoiceIds((prev) => (prev.includes(invoiceId) ? prev : [...prev, invoiceId]));
+      await invoicesQuery.refetch();
+      notify(`Collected ₹${(amountMinor / 100).toLocaleString('en-IN')} for ${studentLabel}.`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to collect fee.');
+    } finally {
+      setPayingInvoiceId(null);
+    }
+  };
+
+  const handlePayInvoiceWithRazorpay = async (
+    invoiceId: string,
+    studentLabel: string,
+    amountMinor: number,
+    parentName?: string,
+    parentEmail?: string,
+  ) => {
+    setPayingInvoiceId(invoiceId);
+    try {
+      const order = await apiFetch<{
+        gateway: 'cashfree' | 'razorpay';
+        mode?: 'sandbox' | 'production';
+        order_id: string;
+        payment_session_id?: string;
+        amount_minor: number;
+        currency: string;
+        key_id?: string;
+      }>(`/billing/invoices/${invoiceId}/payment/order`, {
+        method: 'POST',
+        roleOverride: 'BRANCH_ADMIN',
+        body: JSON.stringify({ amount_minor: amountMinor }),
+      });
+
+      if (order.gateway === 'cashfree') {
+        await openCashfreeCheckout({
+          paymentSessionId: order.payment_session_id!,
+          mode: order.mode ?? 'sandbox',
+        });
+        await apiFetch(`/billing/invoices/${invoiceId}/payment/verify`, {
+          method: 'POST',
+          roleOverride: 'BRANCH_ADMIN',
+          body: JSON.stringify({
+            gateway: 'cashfree',
+            order_id: order.order_id,
+            amount_minor: order.amount_minor,
+          }),
+        });
+      } else {
+        const rzpRes = await openRazorpayCheckout({
+          keyId: order.key_id!,
+          orderId: order.order_id,
+          amountMinor: order.amount_minor,
+          currency: order.currency,
+          title: 'Xorbay Play School',
+          description: `Fee payment for ${studentLabel}`,
+          prefillName: parentName,
+          prefillEmail: parentEmail,
+        });
+
+        await apiFetch(`/billing/invoices/${invoiceId}/payment/verify`, {
+          method: 'POST',
+          roleOverride: 'BRANCH_ADMIN',
+          body: JSON.stringify({
+            gateway: 'razorpay',
+            razorpay_order_id: rzpRes.razorpay_order_id,
+            razorpay_payment_id: rzpRes.razorpay_payment_id,
+            razorpay_signature: rzpRes.razorpay_signature,
+            amount_minor: order.amount_minor,
+          }),
+        });
+      }
+
+      setCollectedInvoiceIds((prev) => (prev.includes(invoiceId) ? prev : [...prev, invoiceId]));
+      await invoicesQuery.refetch();
+      notify(
+        `Payment of ₹${(order.amount_minor / 100).toLocaleString('en-IN')} successful for ${studentLabel}.`,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Online payment failed.');
+    } finally {
+      setPayingInvoiceId(null);
+    }
+  };
 
   const calendarQuery = useQuery({
     queryKey: ['admin-calendar'],
@@ -2625,19 +2736,38 @@ export default function AdminPortalPage() {
                               Status: {formatLabel(inv.status)}
                             </div>
                           </div>
-                          <div className="flex items-center gap-2.5">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono text-sm font-medium">
-                              ₹{(inv.total_minor / 100).toLocaleString('en-IN')}
+                              ₹{((inv.balance_minor ?? inv.total_minor) / 100).toLocaleString('en-IN')}
                             </span>
                             <button
                               type="button"
+                              disabled={payingInvoiceId === inv.id}
                               onClick={() => {
-                                setCollectedInvoiceIds((prev) => [...prev, inv.id]);
-                                notify(
-                                  `Collected ₹${(inv.total_minor / 100).toLocaleString('en-IN')} for ${selectedStudent.first_name}.`,
+                                const primaryParent = selectedStudent.parents[0];
+                                void handlePayInvoiceWithRazorpay(
+                                  inv.id,
+                                  `${selectedStudent.first_name} ${selectedStudent.last_name}`.trim(),
+                                  inv.balance_minor ?? inv.total_minor,
+                                  primaryParent?.full_name,
+                                  primaryParent?.email ?? undefined,
                                 );
                               }}
-                              className="rounded-full bg-gemini-pill px-3.5 py-1.5 font-medium text-gemini-pillText"
+                              className="rounded-full bg-gemini-pill px-3.5 py-1.5 font-medium text-gemini-pillText disabled:opacity-50"
+                            >
+                              {payingInvoiceId === inv.id ? 'Processing...' : `Pay with ${gatewayLabel}`}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={payingInvoiceId === inv.id}
+                              onClick={() =>
+                                void handleCollectFee(
+                                  inv.id,
+                                  selectedStudent.first_name,
+                                  inv.balance_minor ?? inv.total_minor,
+                                )
+                              }
+                              className="rounded-full border border-gemini-border bg-gemini-surface px-3.5 py-1.5 font-medium text-gemini-text hover:bg-gemini-hover disabled:opacity-50"
                             >
                               Collect Fee
                             </button>
@@ -2935,18 +3065,40 @@ export default function AdminPortalPage() {
                   </div>
                   <div className="flex flex-wrap items-center gap-2.5">
                     <span className="font-mono text-sm font-medium">
-                      ₹{(inv.total_minor / 100).toLocaleString('en-IN')}
+                      ₹{((inv.balance_minor ?? inv.total_minor) / 100).toLocaleString('en-IN')}
                     </span>
                     <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-medium text-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
                       {formatLabel(inv.status)}
                     </span>
                     <button
                       type="button"
+                      disabled={payingInvoiceId === inv.id}
                       onClick={() => {
-                        setCollectedInvoiceIds((prev) => [...prev, inv.id]);
-                        notify(`Collected ₹${(inv.total_minor / 100).toLocaleString('en-IN')} for ${resolveStudentLabel(inv.student_id)}.`);
+                        const studentObj = studentsList.find((s) => s.id === inv.student_id);
+                        const primaryParent = studentObj?.parents[0];
+                        void handlePayInvoiceWithRazorpay(
+                          inv.id,
+                          resolveStudentLabel(inv.student_id),
+                          inv.balance_minor ?? inv.total_minor,
+                          primaryParent?.full_name,
+                          primaryParent?.email ?? undefined,
+                        );
                       }}
-                      className="rounded-full bg-gemini-pill px-3.5 py-1.5 text-xs font-medium text-gemini-pillText"
+                      className="rounded-full bg-gemini-pill px-3.5 py-1.5 text-xs font-medium text-gemini-pillText disabled:opacity-50"
+                    >
+                      {payingInvoiceId === inv.id ? 'Processing...' : 'Pay with Razorpay'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={payingInvoiceId === inv.id}
+                      onClick={() =>
+                        void handleCollectFee(
+                          inv.id,
+                          resolveStudentLabel(inv.student_id),
+                          inv.balance_minor ?? inv.total_minor,
+                        )
+                      }
+                      className="rounded-full border border-gemini-border bg-gemini-surface px-3.5 py-1.5 text-xs font-medium text-gemini-text hover:bg-gemini-hover disabled:opacity-50"
                     >
                       Collect Fee
                     </button>

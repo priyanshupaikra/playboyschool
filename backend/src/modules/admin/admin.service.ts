@@ -197,6 +197,78 @@ export class AdminService {
         },
       });
 
+      const totalFeeMinor =
+        input.base_fee_minor +
+        feeItems.reduce((sum, i) => sum + (Number(i.amount_minor) || 0), 0);
+
+      if (totalFeeMinor > 0) {
+        const assignments = await tx.roomAssignment.findMany({
+          where: { roomId, organizationId: ctx.orgId, assignedTo: null },
+          select: { studentId: true },
+        });
+        const now = new Date();
+        const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+        const monthEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0));
+        const lineData = [
+          ...(input.base_fee_minor > 0
+            ? [{ description: `${updated.name} — Base Room Tuition`, amountMinor: BigInt(input.base_fee_minor) }]
+            : []),
+          ...feeItems
+            .filter((i) => i.amount_minor > 0)
+            .map((i) => ({ description: i.title, amountMinor: BigInt(i.amount_minor) })),
+        ];
+
+        for (const a of assignments) {
+          const openInv = await tx.invoice.findFirst({
+            where: {
+              organizationId: ctx.orgId,
+              studentId: a.studentId,
+              status: { in: ['ISSUED', 'PARTIALLY_PAID', 'OVERDUE'] },
+            },
+            include: { payments: true },
+            orderBy: { createdAt: 'desc' },
+          });
+
+          if (!openInv) {
+            const hasPaidThisMonth = await tx.invoice.findFirst({
+              where: {
+                organizationId: ctx.orgId,
+                studentId: a.studentId,
+                status: 'PAID',
+                createdAt: { gte: monthStart },
+              },
+            });
+            if (!hasPaidThisMonth) {
+              await tx.invoice.create({
+                data: {
+                  organizationId: ctx.orgId,
+                  branchId: updated.branchId,
+                  studentId: a.studentId,
+                  status: 'ISSUED',
+                  totalMinor: BigInt(totalFeeMinor),
+                  currency: 'INR',
+                  dueDate: monthEnd,
+                  lines: { create: lineData },
+                },
+              });
+            }
+          } else if (
+            openInv.status === 'ISSUED' &&
+            openInv.payments.length === 0 &&
+            Number(openInv.totalMinor) !== totalFeeMinor
+          ) {
+            await tx.invoiceLine.deleteMany({ where: { invoiceId: openInv.id } });
+            await tx.invoice.update({
+              where: { id: openInv.id },
+              data: {
+                totalMinor: BigInt(totalFeeMinor),
+                lines: { create: lineData },
+              },
+            });
+          }
+        }
+      }
+
       await this.audit.logTx(tx, ctx, {
         entityType: 'room',
         entityId: roomId,

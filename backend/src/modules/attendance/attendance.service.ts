@@ -674,19 +674,29 @@ export class AttendanceService {
         where: { roomId, organizationId: ctx.orgId, assignedTo: null },
         include: {
           student: {
-            include: { allergies: true },
+            include: {
+              allergies: true,
+              approvedPickups: true,
+              guardianships: {
+                where: {
+                  relation: { in: ['FATHER', 'MOTHER', 'Father', 'Mother', 'father', 'mother'] },
+                },
+                include: {
+                  guardian: { select: { fullName: true, phone: true } },
+                },
+              },
+            },
           },
         },
       });
 
-      const todayStart = new Date();
-      todayStart.setUTCHours(0, 0, 0, 0);
+      const last24Hours = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
       const events = await tx.attendanceEvent.findMany({
         where: {
           organizationId: ctx.orgId,
           roomId,
-          occurredAt: { gte: todayStart },
+          occurredAt: { gte: last24Hours },
         },
         orderBy: { occurredAt: 'desc' },
       });
@@ -698,21 +708,55 @@ export class AttendanceService {
         }
       }
 
+      const roster = await Promise.all(
+        assignments.map(async (a) => {
+          const pickups = [...a.student.approvedPickups];
+          for (const g of a.student.guardianships) {
+            const relLabel = g.relation.toUpperCase() === 'FATHER' ? 'Father' : 'Mother';
+            const exists = pickups.some(
+              (p) =>
+                p.fullName.toLowerCase() === g.guardian.fullName.toLowerCase() &&
+                p.relation.toLowerCase() === relLabel.toLowerCase(),
+            );
+            if (!exists) {
+              const created = await tx.approvedPickup.create({
+                data: {
+                  organizationId: ctx.orgId,
+                  branchId: a.student.branchId,
+                  studentId: a.student.id,
+                  fullName: g.guardian.fullName,
+                  relation: relLabel,
+                  phone: g.guardian.phone ?? null,
+                },
+              });
+              pickups.unshift(created);
+            }
+          }
+
+          return {
+            student_id: a.student.id,
+            first_name: a.student.firstName,
+            last_name: a.student.lastName,
+            attendance_status: latestByStudent.get(a.student.id) ?? 'NOT_CHECKED_IN',
+            allergy_badges: a.student.allergies.flatMap((al) =>
+              al.allergens.map((allergen) => ({
+                label: allergen,
+                color: '#DC2626',
+                non_dismissible: true,
+              })),
+            ),
+            approved_pickups: pickups.map((p) => ({
+              id: p.id,
+              name: p.fullName,
+              relation: p.relation,
+            })),
+          };
+        }),
+      );
+
       return {
         room_id: roomId,
-        roster: assignments.map((a) => ({
-          student_id: a.student.id,
-          first_name: a.student.firstName,
-          last_name: a.student.lastName,
-          attendance_status: latestByStudent.get(a.student.id) ?? 'NOT_CHECKED_IN',
-          allergy_badges: a.student.allergies.flatMap((al) =>
-            al.allergens.map((allergen) => ({
-              label: allergen,
-              color: '#DC2626',
-              non_dismissible: true,
-            })),
-          ),
-        })),
+        roster,
       };
     });
   }

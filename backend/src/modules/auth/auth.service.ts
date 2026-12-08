@@ -1,14 +1,21 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { randomBytes, randomInt } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { AuditService } from '../../common/audit/audit.service';
 import { ApiException } from '../../common/errors/api-error';
 import { TenantContext } from '../../common/middleware/tenant-context.middleware';
+import { NotificationClientService } from '../../common/notifications/notification-client.service';
 import { RedisService } from '../../common/redis/redis.service';
-import { hashSecret, signJwt, verifySecret } from '../../common/security/crypto.util';
+import {
+  getJwtRefreshSecret,
+  getJwtSecret,
+  hashSecret,
+  parseDurationSeconds,
+  signJwt,
+  verifyJwt,
+  verifySecret,
+} from '../../common/security/crypto.util';
 import { PrismaService } from '../../prisma/prisma.service';
 
-const ACCESS_TOKEN_TTL_SEC = 900; // 15 minutes
-const REFRESH_TOKEN_TTL_SEC = 30 * 24 * 60 * 60; // 30 days
 const OTP_TTL_SEC = 300; // 5 minutes
 
 @Injectable()
@@ -17,7 +24,25 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
     private readonly audit: AuditService,
+    private readonly notificationClient?: NotificationClientService,
   ) {}
+
+  private phoneCandidates(raw: string): string[] {
+    const trimmed = raw.trim();
+    const digits = trimmed.replace(/\D/g, '');
+    const set = new Set<string>([trimmed]);
+    if (digits) {
+      set.add(digits);
+      set.add(`+${digits}`);
+    }
+    if (digits.length >= 10) {
+      const last10 = digits.slice(-10);
+      set.add(last10);
+      set.add(`91${last10}`);
+      set.add(`+91${last10}`);
+    }
+    return Array.from(set);
+  }
 
   async login(input: {
     email?: string;
@@ -60,39 +85,26 @@ export class AuthService {
       });
     }
 
-    const isDevOtpBypass = process.env.DEVELOPMENT === 'true' && input.otp === '123456';
-
     let user = await this.prisma.user.findFirst({
-      where: input.email ? { email: input.email } : { phone: input.phone },
+      where: input.email
+        ? { email: input.email }
+        : { phone: { in: this.phoneCandidates(input.phone ?? '') } },
       include: { memberships: true },
     });
-
-    if (!user && isDevOtpBypass) {
-      user = await this.prisma.user.findFirst({
-        where: { memberships: { some: {} } },
-        include: { memberships: true },
-      });
-      if (!user) {
-        return this.issueTokenPair({
-          userId: '00000000-0000-0000-0000-000000000002',
-          orgId: '00000000-0000-0000-0000-000000000001',
-          branchId: null,
-          role: 'PARENT',
-          branchIds: [],
-        });
-      }
-    }
 
     if (!user) {
       throw new ApiException(HttpStatus.UNAUTHORIZED, 'UNAUTHORIZED', 'Invalid credentials.');
     }
 
     if (input.otp) {
-      const identifier = input.email ?? input.phone ?? user.id;
-      const storedOtp = await this.redis.get(`otp:${identifier}`);
-      if (!isDevOtpBypass && (!storedOtp || storedOtp !== input.otp)) {
+      const identifier = (input.email ?? input.phone ?? user.id).trim();
+      const storedOtp =
+        (await this.redis.get(`otp:${user.id}`)) ??
+        (await this.redis.get(`otp:${identifier}`));
+      if (!storedOtp || storedOtp !== input.otp) {
         throw new ApiException(HttpStatus.UNAUTHORIZED, 'UNAUTHORIZED', 'Invalid or expired OTP.');
       }
+      await this.redis.del(`otp:${user.id}`);
       await this.redis.del(`otp:${identifier}`);
     } else if (user.passwordHash) {
       if (!input.password || !verifySecret(input.password, user.passwordHash)) {
@@ -127,6 +139,47 @@ export class AuthService {
   }
 
   async refresh(refreshToken: string) {
+    const tokenHash = createHash('sha256').update(refreshToken).digest('hex');
+    const revoked = await this.redis.get(`refresh_revoked:${tokenHash}`);
+    if (revoked) {
+      throw new ApiException(
+        HttpStatus.UNAUTHORIZED,
+        'UNAUTHORIZED',
+        'Refresh token has been revoked.',
+      );
+    }
+
+    const claims = verifyJwt(refreshToken, getJwtRefreshSecret());
+    if (claims) {
+      const remainingTtl = Math.max(60, claims.exp - Math.floor(Date.now() / 1000));
+      await this.redis.set(`refresh_revoked:${tokenHash}`, '1', remainingTtl);
+
+      const user = await this.prisma.user.findUnique({
+        where: { id: claims.sub },
+        include: { memberships: true },
+      });
+      if (!user || user.memberships.length === 0) {
+        throw new ApiException(HttpStatus.UNAUTHORIZED, 'UNAUTHORIZED', 'Account is inactive.');
+      }
+
+      const activeMembership =
+        (claims.branch_id
+          ? user.memberships.find((m) => m.branchId === claims.branch_id)
+          : undefined) ?? user.memberships[0];
+      const branchIds = user.memberships
+        .map((m) => m.branchId)
+        .filter((id): id is string => Boolean(id));
+
+      return this.issueTokenPair({
+        userId: user.id,
+        orgId: activeMembership.organizationId,
+        branchId: activeMembership.branchId,
+        role: activeMembership.role,
+        branchIds,
+      });
+    }
+
+    // Backwards-compatible fallback for legacy Redis-only refresh tokens
     const raw = await this.redis.get(`refresh:${refreshToken}`);
     if (!raw) {
       throw new ApiException(
@@ -150,31 +203,49 @@ export class AuthService {
 
   async handleOtp(input: { email?: string; phone?: string; code?: string }) {
     const identifier = (input.email ?? input.phone)!.trim();
-    const isDevOtp = process.env.DEVELOPMENT === 'true';
 
-    if (!isDevOtp) {
-      const registeredUser = await this.prisma.user.findFirst({
-        where: input.email ? { email: identifier } : { phone: identifier },
-        include: { memberships: true },
-      });
+    const registeredUser = await this.prisma.user.findFirst({
+      where: input.email
+        ? { email: identifier }
+        : { phone: { in: this.phoneCandidates(identifier) } },
+      include: { memberships: true },
+    });
 
-      if (!registeredUser || registeredUser.memberships.length === 0) {
-        throw new ApiException(
-          HttpStatus.NOT_FOUND,
-          'NOT_FOUND',
-          input.phone ? 'This phone number is not registered.' : 'This email is not registered.',
-        );
-      }
+    if (!registeredUser || registeredUser.memberships.length === 0) {
+      throw new ApiException(
+        HttpStatus.NOT_FOUND,
+        'NOT_FOUND',
+        input.phone ? 'This phone number is not registered.' : 'This email is not registered.',
+      );
     }
 
     if (!input.code) {
-      const code = isDevOtp ? '123456' : String(randomInt(100000, 999999));
-      await this.redis.set(`otp:${identifier}`, code, OTP_TTL_SEC);
+      const code = String(randomInt(100000, 999999));
+      await this.redis.set(`otp:${registeredUser.id}`, code, OTP_TTL_SEC);
+
+      if (input.phone) {
+        if (!process.env.SMS_PROVIDER_API_KEY?.trim() || !this.notificationClient) {
+          throw new ApiException(
+            HttpStatus.BAD_GATEWAY,
+            'INTERNAL_ERROR',
+            'SMS provider is not configured.',
+          );
+        }
+        const targetPhone = registeredUser.phone ?? identifier;
+        const smsRes = await this.notificationClient.sendMsg91LoginOtp(targetPhone, code);
+        if (!smsRes.sent) {
+          throw new ApiException(
+            HttpStatus.BAD_GATEWAY,
+            'INTERNAL_ERROR',
+            smsRes.error || 'Failed to dispatch OTP SMS.',
+          );
+        }
+      }
+
       return {
         status: 'OTP_DISPATCHED',
         identifier,
         expires_in_seconds: OTP_TTL_SEC,
-        ...(process.env.NODE_ENV !== 'production' || isDevOtp ? { dev_otp: code } : {}),
       };
     }
 
@@ -259,6 +330,10 @@ export class AuthService {
       throw new ApiException(HttpStatus.UNAUTHORIZED, 'UNAUTHORIZED', 'Invalid staff PIN.');
     }
 
+    const accessTtlSec = parseDurationSeconds(
+      process.env.JWT_EXPIRY || process.env.JWT_EXPIRES_IN,
+      900,
+    );
     const accessToken = signJwt(
       {
         sub: matched.userId,
@@ -267,7 +342,8 @@ export class AuthService {
         role: matched.role,
         branch_ids: matched.branchId ? [matched.branchId] : [],
       },
-      ACCESS_TOKEN_TTL_SEC,
+      accessTtlSec,
+      getJwtSecret(),
     );
 
     await this.prisma.deviceSession.upsert({
@@ -296,7 +372,7 @@ export class AuthService {
     return {
       access_token: accessToken,
       token_type: 'Bearer',
-      expires_in: ACCESS_TOKEN_TTL_SEC,
+      expires_in: accessTtlSec,
       staff: {
         id: matched.userId,
         full_name: matched.user.fullName,
@@ -372,6 +448,36 @@ export class AuthService {
     });
   }
 
+  async changePassword(
+    ctx: TenantContext,
+    input: { current_password?: string; new_password: string },
+  ) {
+    const user = await this.prisma.user.findUnique({
+      where: { id: ctx.userId },
+      select: { id: true, passwordHash: true },
+    });
+    if (!user) {
+      throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'User not found.');
+    }
+
+    if (user.passwordHash) {
+      if (!input.current_password || !verifySecret(input.current_password, user.passwordHash)) {
+        throw new ApiException(
+          HttpStatus.UNAUTHORIZED,
+          'UNAUTHORIZED',
+          'Current password is incorrect.',
+        );
+      }
+    }
+
+    await this.prisma.user.update({
+      where: { id: ctx.userId },
+      data: { passwordHash: hashSecret(input.new_password) },
+    });
+
+    return { ok: true, message: 'Password updated successfully.' };
+  }
+
   async registerDevice(
     ctx: TenantContext,
     input: { device_id: string; platform: string; push_token?: string },
@@ -404,29 +510,38 @@ export class AuthService {
     role: string;
     branchIds: string[];
   }) {
-    const accessToken = signJwt(
-      {
-        sub: session.userId,
-        org_id: session.orgId,
-        branch_id: session.branchId,
-        role: session.role,
-        branch_ids: session.branchIds,
-      },
-      ACCESS_TOKEN_TTL_SEC,
+    const accessTtlSec = parseDurationSeconds(
+      process.env.JWT_EXPIRY || process.env.JWT_EXPIRES_IN,
+      900,
+    );
+    const refreshTtlSec = parseDurationSeconds(
+      process.env.JWT_REFRESH_EXPIRY || process.env.REFRESH_TOKEN_EXPIRES_IN,
+      7 * 24 * 60 * 60,
     );
 
-    const refreshToken = randomBytes(32).toString('hex');
+    const claims = {
+      sub: session.userId,
+      org_id: session.orgId,
+      branch_id: session.branchId,
+      role: session.role,
+      branch_ids: session.branchIds,
+    };
+
+    const accessToken = signJwt(claims, accessTtlSec, getJwtSecret());
+    const refreshToken = signJwt(claims, refreshTtlSec, getJwtRefreshSecret());
+    const tokenHash = createHash('sha256').update(refreshToken).digest('hex');
+
     await this.redis.set(
-      `refresh:${refreshToken}`,
+      `refresh:${tokenHash}`,
       JSON.stringify(session),
-      REFRESH_TOKEN_TTL_SEC,
+      refreshTtlSec,
     );
 
     return {
       access_token: accessToken,
       refresh_token: refreshToken,
       token_type: 'Bearer',
-      expires_in: ACCESS_TOKEN_TTL_SEC,
+      expires_in: accessTtlSec,
     };
   }
 }

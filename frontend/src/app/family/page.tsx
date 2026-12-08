@@ -4,10 +4,13 @@ import { useQuery } from '@tanstack/react-query';
 import React, { useEffect, useRef, useState } from 'react';
 import { AllergyBadge } from '../../components/AllergyBadge';
 import { Icon } from '../../components/Icon';
+import { MediaGalleryItem, MediaMasonryGallery } from '../../components/MediaMasonryGallery';
 import { NotebookShell, StudioAction } from '../../components/NotebookShell';
 import { apiFetch, getSession, uploadMediaFile } from '../../lib/api';
+import { openCashfreeCheckout } from '../../lib/cashfree';
+import { openRazorpayCheckout } from '../../lib/razorpay';
 
-type FamilyTab = 'feed' | 'billing' | 'chat' | 'safety' | 'pickups' | 'learning';
+type FamilyTab = 'feed' | 'media' | 'billing' | 'chat' | 'safety' | 'pickups' | 'learning';
 type FamilyModal = null | 'pickup' | 'pay' | 'allergy';
 
 export default function FamilyPortalPage() {
@@ -19,16 +22,15 @@ export default function FamilyPortalPage() {
   const [checkinPin, setCheckinPin] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [activeChannel, setActiveChannel] = useState<'ADMIN' | 'TEACHER_STAFF'>('TEACHER_STAFF');
-  const [feedFilter, setFeedFilter] = useState<'ALL' | 'IN_OUT' | 'PHOTOS' | 'ACTIVITIES'>('ALL');
+  const [feedFilter, setFeedFilter] = useState<'ALL' | 'IN_OUT' | 'ACTIVITIES' | 'PHOTOS' | 'VIDEOS'>('ALL');
   const [chatInput, setChatInput] = useState('');
   const [chatPhotoDraft, setChatPhotoDraft] = useState<string | null>(null);
   const [sendingChat, setSendingChat] = useState(false);
   const chatFileInputRef = useRef<HTMLInputElement>(null);
+  const chatMessagesEndRef = useRef<HTMLDivElement>(null);
   const [chatMessages, setChatMessages] = useState<
     Array<{ id: string; sender_name: string; sender_role: string; body: string; is_mine?: boolean; createdAt?: string }>
-  >([
-    { id: 'm1', sender_name: 'Ms. Anjali Verma', sender_role: 'TEACHER', body: 'Good morning! Your child settled in happily.' },
-  ]);
+  >([]);
 
   const statusQuery = useQuery({
     queryKey: ['family-status'],
@@ -46,7 +48,8 @@ export default function FamilyPortalPage() {
           since: string | null;
         }>;
       }>('/family/status', { roleOverride: 'PARENT' }),
-    retry: false,
+    refetchInterval: 10000,
+    retry: 2,
   });
 
   const primaryChild = statusQuery.data?.children?.[0] ?? null;
@@ -118,18 +121,28 @@ export default function FamilyPortalPage() {
         threads: Array<{
           id: string;
           kind: 'ADMIN' | 'TEACHER' | 'STAFF';
+          studentId?: string | null;
           student_name?: string | null;
           messages?: Array<{ body: string; createdAt: string }>;
         }>;
       }>('/family/threads', { roleOverride: 'PARENT' }),
-    retry: false,
+    refetchInterval: tab === 'chat' ? 10000 : false,
+    retry: 2,
   });
 
   const threadsList = threadsQuery.data?.threads ?? [];
-  const activeThread =
-    threadsList.find((t) =>
+  const findChannelThread = (list: typeof threadsList) =>
+    list.find(
+      (t) =>
+        (!primaryChild?.student_id || !t.studentId || t.studentId === primaryChild.student_id) &&
+        (activeChannel === 'ADMIN' ? t.kind === 'ADMIN' : t.kind === 'TEACHER' || t.kind === 'STAFF'),
+    ) ??
+    list.find((t) =>
       activeChannel === 'ADMIN' ? t.kind === 'ADMIN' : t.kind === 'TEACHER' || t.kind === 'STAFF',
-    ) ?? null;
+    ) ??
+    null;
+
+  const activeThread = findChannelThread(threadsList);
 
   const messagesQuery = useQuery({
     queryKey: ['family-thread-messages', activeThread?.id],
@@ -146,8 +159,17 @@ export default function FamilyPortalPage() {
       }>(`/family/threads/${activeThread!.id}/messages`, { roleOverride: 'PARENT' }),
     enabled: Boolean(activeThread?.id) && tab === 'chat',
     refetchInterval: tab === 'chat' ? 5000 : false,
-    retry: false,
+    retry: 2,
   });
+
+  const liveChatMessages = messagesQuery.data?.messages;
+  const lastLiveChatMessageId = liveChatMessages?.[liveChatMessages.length - 1]?.id ?? null;
+
+  useEffect(() => {
+    if (tab === 'chat') {
+      chatMessagesEndRef.current?.scrollIntoView?.({ behavior: 'auto', block: 'end' });
+    }
+  }, [tab, activeChannel, activeThread?.id, liveChatMessages?.length, lastLiveChatMessageId]);
 
   const sendChatMessage = async (text: string) => {
     const trimmed = text.trim();
@@ -155,43 +177,28 @@ export default function FamilyPortalPage() {
     const body = chatPhotoDraft ? `[PHOTO:${chatPhotoDraft}]${trimmed ? `\n${trimmed}` : ''}` : trimmed;
     setSendingChat(true);
     try {
-      if (activeThread?.id) {
-        await apiFetch(`/family/threads/${activeThread.id}/messages`, {
-          method: 'POST',
-          roleOverride: 'PARENT',
-          body: JSON.stringify({
-            topic: activeChannel === 'ADMIN' ? 'Admin' : 'Teacher / Staff',
-            body,
-          }),
-        });
-        await messagesQuery.refetch();
-      } else {
-        setChatMessages((prev) => [
-          ...prev,
-          {
-            id: String(Date.now()),
-            sender_name: getSession().fullName || relationLabel || 'Parent',
-            sender_role: 'PARENT',
-            body,
-            is_mine: true,
-          },
-        ]);
+      let targetThread = activeThread;
+      if (!targetThread?.id) {
+        const refetched = await threadsQuery.refetch();
+        targetThread = findChannelThread(refetched.data?.threads ?? []);
       }
-      setChatInput('');
-      setChatPhotoDraft(null);
-    } catch {
-      setChatMessages((prev) => [
-        ...prev,
-        {
-          id: String(Date.now()),
-          sender_name: getSession().fullName || relationLabel || 'Parent',
-          sender_role: 'PARENT',
+      if (!targetThread?.id) {
+        notify('Chat thread is not ready yet. Please refresh and try again.');
+        return;
+      }
+      await apiFetch(`/family/threads/${targetThread.id}/messages`, {
+        method: 'POST',
+        roleOverride: 'PARENT',
+        body: JSON.stringify({
+          topic: activeChannel === 'ADMIN' ? 'Admin' : 'Teacher / Staff',
           body,
-          is_mine: true,
-        },
-      ]);
+        }),
+      });
       setChatInput('');
       setChatPhotoDraft(null);
+      await Promise.all([messagesQuery.refetch(), threadsQuery.refetch()]);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to send message.');
     } finally {
       setSendingChat(false);
     }
@@ -208,18 +215,47 @@ export default function FamilyPortalPage() {
   const [showFeeDistribution, setShowFeeDistribution] = useState(false);
   const [payMode, setPayMode] = useState<'FULL' | 'PARTIAL'>('FULL');
   const [partialAmount, setPartialAmount] = useState('0');
-  const [balanceDue, setBalanceDue] = useState(0);
-  const [paymentHistory, setPaymentHistory] = useState<
-    Array<{
-      id: string;
-      date: string;
-      title: string;
-      method: string;
-      type: 'Full' | 'Partial';
-      amount: number;
-      status: 'Paid';
-    }>
-  >([]);
+  const [payingRzp, setPayingRzp] = useState(false);
+
+  const gatewayQuery = useQuery({
+    queryKey: ['family-billing-gateway'],
+    queryFn: () =>
+      apiFetch<{ gateway: 'cashfree' | 'razorpay' }>('/family/billing/gateway', {
+        roleOverride: 'PARENT',
+      }),
+    retry: false,
+  });
+  const activeGateway = gatewayQuery.data?.gateway ?? 'cashfree';
+  const gatewayLabel = activeGateway === 'cashfree' ? 'Cashfree' : 'Razorpay';
+
+  const invoicesQuery = useQuery({
+    queryKey: ['family-billing-invoices'],
+    queryFn: () =>
+      apiFetch<{
+        invoices: Array<{
+          id: string;
+          student_id: string;
+          status: string;
+          total_minor: number;
+          paid_minor?: number;
+          balance_minor?: number;
+          currency: string;
+          due_date: string;
+          lines?: Array<{ id: string; description: string; amount_minor: number }>;
+          payments?: Array<{ id: string; amount_minor: number; status: string; created_at: string }>;
+        }>;
+        fee_distribution?: Array<{
+          id: string;
+          title: string;
+          category: string;
+          frequency: string;
+          amount: number;
+        }>;
+        room_name?: string | null;
+      }>('/family/billing/invoices', { roleOverride: 'PARENT' }),
+    refetchInterval: tab === 'billing' ? 10000 : false,
+    retry: 2,
+  });
   const [relationLabel, setRelationLabel] = useState<'Father' | 'Mother' | 'Guardian'>('Parent' as never);
 
   useEffect(() => {
@@ -342,6 +378,7 @@ export default function FamilyPortalPage() {
 
   const navItems: Array<{ id: FamilyTab; label: string; icon: string }> = [
     { id: 'feed', label: 'Daily Feed', icon: 'dynamic_feed' },
+    { id: 'media', label: 'Photos & Videos', icon: 'photo_library' },
     { id: 'billing', label: 'Fees & Payments', icon: 'account_balance_wallet' },
     { id: 'chat', label: 'Messages', icon: 'forum' },
     { id: 'safety', label: 'Parent Notes', icon: 'note_alt' },
@@ -579,16 +616,36 @@ export default function FamilyPortalPage() {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-gemini-elevated px-3.5 py-2 text-xs font-semibold text-gemini-text shadow-sm">
-                <span
-                  className={`h-2.5 w-2.5 rounded-full ${
-                    latestAttendance?.event_type === 'CHECK_OUT' ? 'bg-amber-500' : 'bg-emerald-500'
-                  }`}
-                />
-                <span>
-                  {latestAttendance
-                    ? `${latestAttendance.event_type === 'CHECK_IN' ? 'Checked In' : 'Checked Out'} · ${formatTimeStr(latestAttendance.occurred_at)}`
-                    : 'Checked In · 08:42 AM'}
-                </span>
+                {(() => {
+                  const statusType =
+                    latestAttendance?.event_type ??
+                    (primaryChild?.status === 'CHECK_IN' || primaryChild?.status === 'TRANSFER_IN'
+                      ? 'CHECK_IN'
+                      : primaryChild?.status === 'CHECK_OUT'
+                        ? 'CHECK_OUT'
+                        : null);
+                  const statusTime = latestAttendance?.occurred_at ?? primaryChild?.since ?? null;
+                  const dotClass =
+                    statusType === 'CHECK_IN'
+                      ? 'bg-emerald-500'
+                      : statusType === 'CHECK_OUT'
+                        ? 'bg-amber-500'
+                        : 'bg-slate-400';
+                  const statusText =
+                    statusType === 'CHECK_IN'
+                      ? `Checked In${statusTime ? ` · ${formatTimeStr(statusTime)}` : ''}`
+                      : statusType === 'CHECK_OUT'
+                        ? `Checked Out${statusTime ? ` · ${formatTimeStr(statusTime)}` : ''}`
+                        : statusQuery.isLoading || feedQuery.isLoading
+                          ? 'Checking status...'
+                          : 'Not Checked In';
+                  return (
+                    <>
+                      <span className={`h-2.5 w-2.5 rounded-full ${dotClass}`} />
+                      <span>{statusText}</span>
+                    </>
+                  );
+                })()}
               </span>
               <button
                 type="button"
@@ -607,8 +664,9 @@ export default function FamilyPortalPage() {
               [
                 { id: 'ALL', label: 'All Updates', icon: 'timeline' },
                 { id: 'IN_OUT', label: 'In / Out', icon: 'swap_horiz' },
-                { id: 'PHOTOS', label: 'Photos', icon: 'photo_camera' },
                 { id: 'ACTIVITIES', label: 'Activities', icon: 'stars' },
+                { id: 'PHOTOS', label: 'Photos', icon: 'photo_camera' },
+                { id: 'VIDEOS', label: 'Videos', icon: 'videocam' },
               ] as const
             ).map((pill) => (
               <button
@@ -627,7 +685,24 @@ export default function FamilyPortalPage() {
             ))}
           </div>
 
-          {/* Vertical Timeline */}
+          {feedFilter === 'PHOTOS' || feedFilter === 'VIDEOS' ? (
+            <MediaMasonryGallery
+              items={entries
+                .filter((item) => Boolean(item.photoUrl || item.videoUrl))
+                .map((item): MediaGalleryItem => ({
+                  id: item.id,
+                  photoUrl: item.photoUrl ?? null,
+                  videoUrl: item.videoUrl ?? null,
+                  caption: item.detail || item.title,
+                  author: item.teacher || 'Class Teacher',
+                  audience: item.audience,
+                  dateLabel: item.dateLabel,
+                }))}
+              forcedFilter={feedFilter}
+              hideHeader
+              searchQuery={search}
+            />
+          ) : (
           <div className="relative space-y-4 border-l-2 border-dashed border-gemini-border pl-6">
             {filteredEntries.map((item, idx) => {
               const showDateHeader = idx === 0 || filteredEntries[idx - 1].dateLabel !== item.dateLabel;
@@ -711,19 +786,81 @@ export default function FamilyPortalPage() {
               );
             })}
           </div>
+          )}
         </div>
         );
       })()}
 
+      {tab === 'media' && (() => {
+        const rawItems = feedQuery.data?.items ?? [];
+        const galleryItems: MediaGalleryItem[] = rawItems
+          .filter((item) => Boolean(item.photo_url || item.video_url))
+          .map((item) => {
+            const payload = item.payload ?? {};
+            const caption =
+              typeof payload.notes === 'string' && payload.notes.trim()
+                ? payload.notes
+                : typeof payload.title === 'string' && payload.title.trim()
+                  ? payload.title
+                  : item.video_url
+                    ? 'Classroom Video'
+                    : 'Classroom Photo';
+            const d = new Date(item.createdAt);
+            const dateLabel = Number.isNaN(d.getTime())
+              ? ''
+              : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+            return {
+              id: item.id,
+              photoUrl: item.photo_url ?? null,
+              videoUrl: item.video_url ?? null,
+              caption,
+              author: item.author_name || 'Class Teacher',
+              audience: item.audience_label || undefined,
+              dateLabel,
+            };
+          });
+
+        return (
+          <MediaMasonryGallery
+            items={galleryItems}
+            title="Photos & Videos"
+            subtitle="Classroom moments shared for your child and class."
+            searchQuery={search}
+          />
+        );
+      })()}
+
       {tab === 'billing' && (() => {
-        const feeDistribution = [
-          { id: 'fd-1', title: 'Base Classroom Tuition', category: 'TUITION', frequency: 'Monthly', amount: 10000 },
-          { id: 'fd-2', title: 'Phonics & Early Reading', category: 'SUBJECT', frequency: 'Monthly', amount: 2000 },
-          { id: 'fd-3', title: 'Montessori Math & Logic', category: 'SUBJECT', frequency: 'Monthly', amount: 1000 },
-          { id: 'fd-4', title: 'Art, Craft & Sensory Play', category: 'ACTIVITY', frequency: 'Monthly', amount: 900 },
-          { id: 'fd-5', title: 'Music, Dance & Outdoor Games', category: 'ACTIVITY', frequency: 'Monthly', amount: 600 },
-        ];
-        const totalPaid = paymentHistory.reduce((acc, p) => acc + p.amount, 0);
+        const feeDistribution = invoicesQuery.data?.fee_distribution ?? [];
+        const liveInvoices = invoicesQuery.data?.invoices ?? [];
+        const openInvoices = liveInvoices.filter(
+          (i) => i.status !== 'PAID' && (i.balance_minor ?? i.total_minor) > 0,
+        );
+        const balanceDue = openInvoices.reduce(
+          (acc, i) => acc + Math.round((i.balance_minor ?? i.total_minor) / 100),
+          0,
+        );
+        const totalPaid = liveInvoices.reduce(
+          (acc, i) => acc + Math.round((i.paid_minor ?? (i.status === 'PAID' ? i.total_minor : 0)) / 100),
+          0,
+        );
+        const paymentHistory = liveInvoices
+          .flatMap((inv) =>
+            (inv.payments ?? [])
+              .filter((p) => p.status === 'SETTLED')
+              .map((p) => ({
+                id: p.id.slice(0, 12).toUpperCase(),
+                date: p.created_at.slice(0, 10),
+                title: inv.lines?.[0]?.description || 'School Fee Payment',
+                method: 'Razorpay / Online',
+                type: inv.status === 'PAID' ? ('Full' as const) : ('Partial' as const),
+                amount: Math.round(p.amount_minor / 100),
+                status: 'Paid' as const,
+              })),
+          )
+          .sort((a, b) => b.date.localeCompare(a.date));
+
+        const nextDueDate = openInvoices[0]?.due_date ?? 'All cleared';
         const minPartial = Math.min(100, balanceDue);
         const rawPartial = Number(partialAmount) || 0;
         const amountToPay =
@@ -733,25 +870,89 @@ export default function FamilyPortalPage() {
         const isPartialInvalid =
           payMode === 'PARTIAL' && (rawPartial < minPartial || rawPartial > balanceDue);
 
+        const payInvoiceWithRazorpay = async (
+          invoiceId: string,
+          amountMinor: number,
+          description: string,
+        ) => {
+          setPayingRzp(true);
+          try {
+            const order = await apiFetch<{
+              gateway: 'cashfree' | 'razorpay';
+              mode?: 'sandbox' | 'production';
+              order_id: string;
+              payment_session_id?: string;
+              amount_minor: number;
+              currency: string;
+              key_id?: string;
+            }>(`/family/billing/invoices/${invoiceId}/payment/order`, {
+              method: 'POST',
+              roleOverride: 'PARENT',
+              body: JSON.stringify({ amount_minor: amountMinor }),
+            });
+
+            if (order.gateway === 'cashfree') {
+              await openCashfreeCheckout({
+                paymentSessionId: order.payment_session_id!,
+                mode: order.mode ?? 'sandbox',
+              });
+              await apiFetch(`/family/billing/invoices/${invoiceId}/payment/verify`, {
+                method: 'POST',
+                roleOverride: 'PARENT',
+                body: JSON.stringify({
+                  gateway: 'cashfree',
+                  order_id: order.order_id,
+                  amount_minor: order.amount_minor,
+                }),
+              });
+            } else {
+              const sess = getSession();
+              const rzpRes = await openRazorpayCheckout({
+                keyId: order.key_id!,
+                orderId: order.order_id,
+                amountMinor: order.amount_minor,
+                currency: order.currency,
+                title: 'Xorbay Play School',
+                description,
+                prefillName: sess.fullName ?? undefined,
+              });
+
+              await apiFetch(`/family/billing/invoices/${invoiceId}/payment/verify`, {
+                method: 'POST',
+                roleOverride: 'PARENT',
+                body: JSON.stringify({
+                  gateway: 'razorpay',
+                  razorpay_order_id: rzpRes.razorpay_order_id,
+                  razorpay_payment_id: rzpRes.razorpay_payment_id,
+                  razorpay_signature: rzpRes.razorpay_signature,
+                  amount_minor: order.amount_minor,
+                }),
+              });
+            }
+
+            await invoicesQuery.refetch();
+            notify(`Payment of ₹${(order.amount_minor / 100).toLocaleString('en-IN')} successful!`);
+          } catch (err) {
+            notify(err instanceof Error ? err.message : 'Payment failed.');
+          } finally {
+            setPayingRzp(false);
+          }
+        };
+
         const handleSubmitFeePayment = (e: React.FormEvent) => {
           e.preventDefault();
-          if (balanceDue <= 0 || amountToPay <= 0 || isPartialInvalid) return;
-          const isPartial = amountToPay < balanceDue;
-          const nextBalance = Math.max(0, balanceDue - amountToPay);
-          setBalanceDue(nextBalance);
-          setPaymentHistory((prev) => [
-            {
-              id: `RCP-${new Date().getFullYear()}-${String(prev.length + 1102)}`,
-              date: new Date().toISOString().slice(0, 10),
-              title: isPartial ? 'Partial Tuition Payment' : 'December Tuition & Activities',
-              method: 'Online Payment',
-              type: isPartial ? 'Partial' : 'Full',
-              amount: amountToPay,
-              status: 'Paid',
-            },
-            ...prev,
-          ]);
-          notify(`Payment of ₹${amountToPay.toLocaleString('en-IN')} successful!`);
+          const targetInv = openInvoices[0];
+          if (!targetInv || balanceDue <= 0 || amountToPay <= 0 || isPartialInvalid) return;
+          const targetBalanceMinor = targetInv.balance_minor ?? targetInv.total_minor;
+          const payMinor =
+            payMode === 'FULL'
+              ? targetBalanceMinor
+              : Math.min(Math.round(amountToPay * 100), targetBalanceMinor);
+          void payInvoiceWithRazorpay(
+            targetInv.id,
+            payMinor,
+            targetInv.lines?.[0]?.description || `Fee Payment (${childFullName})`,
+          );
         };
 
         return (
@@ -783,7 +984,9 @@ export default function FamilyPortalPage() {
                     <div className="mb-3 flex items-center justify-between border-b border-gemini-border pb-2.5">
                       <div>
                         <h2 className="text-sm font-bold text-gemini-text">Fee Distribution</h2>
-                        <p className="text-[11px] text-gemini-muted">Subjects &amp; Activities · Monthly</p>
+                        <p className="text-[11px] text-gemini-muted">
+                          {invoicesQuery.data?.room_name || childRoomLabel} · Monthly
+                        </p>
                       </div>
                       <span className="font-mono text-sm font-bold text-gemini-primary">
                         ₹{feeDistribution.reduce((s, i) => s + i.amount, 0).toLocaleString('en-IN')}
@@ -828,7 +1031,7 @@ export default function FamilyPortalPage() {
               <div className="mt-1.5 font-mono text-2xl font-bold text-gemini-text">
                 ₹{balanceDue.toLocaleString('en-IN')}
               </div>
-              <div className="mt-1 text-[11px] text-gemini-muted">Due: 2027-01-01</div>
+              <div className="mt-1 text-[11px] text-gemini-muted">Due: {nextDueDate}</div>
             </div>
             <div className="stat-card-gradient-green rounded-3xl border border-gemini-border p-5">
               <div className="text-xs font-semibold text-gemini-muted">Total Paid</div>
@@ -910,10 +1113,10 @@ export default function FamilyPortalPage() {
                 <div className="flex items-end">
                   <button
                     type="submit"
-                    disabled={amountToPay <= 0 || isPartialInvalid}
+                    disabled={payingRzp || amountToPay <= 0 || isPartialInvalid}
                     className="bg-gemini-pill min-h-[42px] w-full rounded-full px-5 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
                   >
-                    Pay ₹{amountToPay.toLocaleString('en-IN')} Now
+                    {payingRzp ? `Opening ${gatewayLabel}...` : `Pay ₹${amountToPay.toLocaleString('en-IN')} with ${gatewayLabel}`}
                   </button>
                 </div>
               </div>
@@ -1145,6 +1348,7 @@ export default function FamilyPortalPage() {
                   </div>
                 ))
               )}
+              <div ref={chatMessagesEndRef} />
             </div>
 
             {chatPhotoDraft && (
@@ -1594,10 +1798,16 @@ export default function FamilyPortalPage() {
           </form>
         </div>
       )}
-      {lightboxPhoto && (
+      {lightboxPhoto && (() => {
+        const photos = (feedQuery.data?.items ?? [])
+          .filter((i) => Boolean(i.photo_url))
+          .map((i) => i.photo_url!);
+        const idx = photos.indexOf(lightboxPhoto);
+        const canNav = photos.length > 1 && idx !== -1;
+        return (
         <div
           onClick={() => setLightboxPhoto(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
         >
           <button
             type="button"
@@ -1607,14 +1817,41 @@ export default function FamilyPortalPage() {
           >
             <Icon name="close" size={22} />
           </button>
+          {canNav && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLightboxPhoto(photos[(idx - 1 + photos.length) % photos.length]);
+              }}
+              aria-label="Previous photo"
+              className="absolute left-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+            >
+              <Icon name="chevron_left" size={24} />
+            </button>
+          )}
           <img
             src={lightboxPhoto}
             alt="Full preview"
             onClick={(e) => e.stopPropagation()}
             className="max-h-[88vh] max-w-[92vw] rounded-2xl object-contain shadow-2xl"
           />
+          {canNav && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLightboxPhoto(photos[(idx + 1) % photos.length]);
+              }}
+              aria-label="Next photo"
+              className="absolute right-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+            >
+              <Icon name="chevron_right" size={24} />
+            </button>
+          )}
         </div>
-      )}
+        );
+      })()}
     </NotebookShell>
   );
 }

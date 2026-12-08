@@ -31,6 +31,7 @@ export function StaffChatInbox({ mode, channel = 'ALL', searchQuery = '' }: Staf
   const [photoDraft, setPhotoDraft] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const threadsQuery = useQuery({
     queryKey: ['staff-chat-threads', mode],
@@ -108,6 +109,11 @@ export function StaffChatInbox({ mode, channel = 'ALL', searchQuery = '' }: Staf
   });
 
   const messages = messagesQuery.data?.messages ?? [];
+  const lastMessageId = messages[messages.length - 1]?.id ?? null;
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView?.({ behavior: 'auto', block: 'end' });
+  }, [activeThread?.id, messages.length, lastMessageId]);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -368,6 +374,7 @@ export function StaffChatInbox({ mode, channel = 'ALL', searchQuery = '' }: Staf
                   </div>
                 ))
               )}
+              <div ref={messagesEndRef} />
             </div>
 
             {photoDraft && (

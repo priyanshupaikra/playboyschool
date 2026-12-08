@@ -4,6 +4,7 @@ import dynamic from 'next/dynamic';
 import React, { useEffect, useRef, useState } from 'react';
 import { AllergyBadge } from '../../components/AllergyBadge';
 import { Icon } from '../../components/Icon';
+import { MediaGalleryItem, MediaMasonryGallery } from '../../components/MediaMasonryGallery';
 import { NotebookShell, StudioAction } from '../../components/NotebookShell';
 import { apiFetch, uploadMediaFile } from '../../lib/api';
 
@@ -30,7 +31,7 @@ export default function TeacherPortalPage() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [activeRoom, setActiveRoom] = useState('');
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
-  const [teacherView, setTeacherView] = useState<'home' | 'roster' | 'chats'>('home');
+  const [teacherView, setTeacherView] = useState<'home' | 'roster' | 'media' | 'chats'>('home');
   const [search, setSearch] = useState('');
   const [banner, setBanner] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
   const [checkoutStudent, setCheckoutStudent] = useState<RosterStudent | null>(null);
@@ -71,6 +72,7 @@ export default function TeacherPortalPage() {
         last_name: string;
         attendance_status: string;
         allergy_badges?: Array<{ label: string }>;
+        approved_pickups?: Array<{ id: string; name: string; relation: string }>;
       }>;
     }>(`/teacher/rooms/${activeRoomId}/roster`, { roleOverride: 'TEACHER' })
       .then((res) => {
@@ -88,7 +90,7 @@ export default function TeacherPortalPage() {
                     ? 'Absent'
                     : 'Not Checked In',
             allergies: (s.allergy_badges ?? []).map((b) => b.label),
-            approvedPickups: [],
+            approvedPickups: s.approved_pickups ?? [],
           })),
         );
         setSelectedIds([]);
@@ -173,7 +175,7 @@ export default function TeacherPortalPage() {
   const [mediaUploading, setMediaUploading] = useState(false);
   const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
   const [studentDropdownOpen, setStudentDropdownOpen] = useState(false);
-  const [roomFeedFilter, setRoomFeedFilter] = useState<'ALL' | 'PHOTOS' | 'ACTIVITIES'>('ALL');
+  const [roomFeedFilter, setRoomFeedFilter] = useState<'ALL' | 'ACTIVITIES' | 'PHOTOS' | 'VIDEOS'>('ALL');
   const [quickPostText, setQuickPostText] = useState('');
   const [quickPostPhoto, setQuickPostPhoto] = useState('');
   const [quickPostVideo, setQuickPostVideo] = useState('');
@@ -454,6 +456,13 @@ export default function TeacherPortalPage() {
           },
         })),
         {
+          id: 'media',
+          label: 'Photos & Videos',
+          icon: 'photo_library',
+          active: teacherView === 'media',
+          onClick: () => setTeacherView('media'),
+        },
+        {
           id: 'chats',
           label: 'Parent Chats',
           icon: 'forum',
@@ -533,6 +542,21 @@ export default function TeacherPortalPage() {
                 <Icon name="chevron_right" size={18} />
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => setTeacherView('media')}
+              className={`mt-2 flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-left text-sm transition ${
+                teacherView === 'media'
+                  ? 'bg-gemini-pill text-gemini-pillText font-medium'
+                  : 'hover:bg-gemini-hover'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <Icon name="photo_library" size={18} />
+                <span>Photos &amp; Videos</span>
+              </span>
+              <Icon name="chevron_right" size={18} />
+            </button>
             <button
               type="button"
               onClick={() => setTeacherView('chats')}
@@ -670,6 +694,34 @@ export default function TeacherPortalPage() {
             </div>
           </div>
         </div>
+      ) : teacherView === 'media' ? (
+        <MediaMasonryGallery
+          items={roomFeedItems
+            .filter((item) => Boolean(item.photoUrl || item.videoUrl))
+            .map((item): MediaGalleryItem => ({
+              id: item.id,
+              photoUrl: item.photoUrl ?? null,
+              videoUrl: item.videoUrl ?? null,
+              caption: item.notes || item.title,
+              author: item.room || 'Classroom',
+              audience: item.audience,
+              dateLabel: item.time,
+            }))}
+          title="Photos & Videos"
+          subtitle={activeRoom ? `${activeRoom} classroom gallery` : 'Classroom photo & video gallery'}
+          emptyMessage="No classroom photos or videos yet. Click Upload to share one!"
+          searchQuery={search}
+          onUploadClick={() => {
+            setMediaAudience(selectedIds.length > 0 ? 'SELECTED' : 'ALL');
+            setMediaStudentIds(selectedIds);
+            setMediaStudentSearch('');
+            setMediaFile(null);
+            setMediaPreviewUrl('');
+            setMediaIsVideo(false);
+            setMediaCaption('');
+            setMediaModalOpen(true);
+          }}
+        />
       ) : teacherView === 'chats' ? (
         <StaffChatInbox mode="TEACHER" searchQuery={search} />
       ) : (
@@ -685,14 +737,10 @@ export default function TeacherPortalPage() {
               <button
                 type="button"
                 onClick={() => setStudentDropdownOpen((v) => !v)}
-                className="inline-flex items-center gap-2 rounded-full border border-gemini-border bg-gemini-surface px-3.5 py-1.5 text-xs font-semibold text-gemini-text transition hover:bg-gemini-hover"
+                className="inline-flex items-center gap-1.5 rounded-full border border-gemini-border bg-gemini-surfaceAlt px-4 py-2 text-xs font-semibold text-gemini-text transition hover:bg-gemini-hover"
               >
                 <Icon name="groups" size={16} className="text-gemini-primary" />
-                <span>
-                  {selectedIds.length > 0
-                    ? `${selectedIds.length} Student${selectedIds.length > 1 ? 's' : ''} Tagged`
-                    : `Students (${roster.length}) · All Class`}
-                </span>
+                <span>Students ({roster.length})</span>
                 <Icon name={studentDropdownOpen ? 'expand_less' : 'expand_more'} size={16} />
               </button>
 
@@ -705,52 +753,26 @@ export default function TeacherPortalPage() {
                   <div className="absolute left-0 z-30 mt-2 w-80 rounded-3xl border border-gemini-border bg-gemini-elevated p-3 shadow-xl sm:w-96">
                     <div className="mb-2 flex items-center justify-between border-b border-gemini-border pb-2">
                       <span className="text-xs font-bold text-gemini-text">
-                        Select Students ({selectedIds.length || 'All Class'})
+                        Students ({roster.length})
                       </span>
-                      {selectedIds.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setSelectedIds([])}
-                          className="text-[11px] font-semibold text-gemini-primary hover:underline"
-                        >
-                          Reset to All Class
-                        </button>
-                      )}
                     </div>
                     <div className="max-h-72 space-y-1.5 overflow-y-auto pr-1">
                       {roster
                         .filter((s) => s.name.toLowerCase().includes(search.toLowerCase()))
-                        .map((student) => {
-                          const isSelected = selectedIds.includes(student.id);
-                          return (
+                        .map((student) => (
                             <div
                               key={student.id}
-                              className={`flex items-center justify-between gap-2 rounded-2xl border px-3 py-2 transition ${
-                                isSelected
-                                  ? 'border-gemini-primary bg-gemini-surface'
-                                  : 'border-gemini-border bg-gemini-surfaceAlt'
-                              }`}
+                              className="flex items-center justify-between gap-2 rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3 py-2 transition"
                             >
-                              <button
-                                type="button"
-                                onClick={() => toggleSelect(student.id)}
-                                className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                              >
-                                <Icon
-                                  name={isSelected ? 'check_box' : 'check_box_outline_blank'}
-                                  className={isSelected ? 'text-gemini-primary' : 'text-gemini-muted'}
-                                  size={19}
-                                />
-                                <div className="min-w-0">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="truncate text-xs font-semibold text-gemini-text">
-                                      {student.name}
-                                    </span>
-                                    <AllergyBadge allergens={student.allergies} />
-                                  </div>
-                                  <div className="text-[10px] text-gemini-muted">{student.status}</div>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="truncate text-xs font-semibold text-gemini-text">
+                                    {student.name}
+                                  </span>
+                                  <AllergyBadge allergens={student.allergies} />
                                 </div>
-                              </button>
+                                <div className="text-[10px] text-gemini-muted">{student.status}</div>
+                              </div>
 
                               {student.status === 'Checked In' ? (
                                 <button
@@ -766,11 +788,24 @@ export default function TeacherPortalPage() {
                               ) : (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setRoster((prev) =>
-                                      prev.map((r) => (r.id === student.id ? { ...r, status: 'Checked In' } : r)),
-                                    );
-                                    showBanner('ok', `${student.name} checked in.`);
+                                  onClick={async () => {
+                                    if (!activeRoomId) return;
+                                    try {
+                                      await apiFetch('/attendance/check-in', {
+                                        method: 'POST',
+                                        roleOverride: 'TEACHER',
+                                        body: JSON.stringify({
+                                          student_id: student.id,
+                                          room_id: activeRoomId,
+                                        }),
+                                      });
+                                      setRoster((prev) =>
+                                        prev.map((r) => (r.id === student.id ? { ...r, status: 'Checked In' } : r)),
+                                      );
+                                      showBanner('ok', `${student.name} checked in.`);
+                                    } catch (err) {
+                                      showBanner('error', err instanceof Error ? err.message : 'Check-in failed.');
+                                    }
                                   }}
                                   className="shrink-0 rounded-full bg-gemini-pill px-2.5 py-1 text-[11px] font-medium text-gemini-pillText"
                                 >
@@ -778,8 +813,7 @@ export default function TeacherPortalPage() {
                                 </button>
                               )}
                             </div>
-                          );
-                        })}
+                        ))}
                     </div>
                   </div>
                 </>
@@ -816,8 +850,9 @@ export default function TeacherPortalPage() {
             {(
               [
                 { id: 'ALL', label: 'All Updates', icon: 'timeline' },
-                { id: 'PHOTOS', label: 'Photos & Videos', icon: 'photo_camera' },
                 { id: 'ACTIVITIES', label: 'Activities', icon: 'stars' },
+                { id: 'PHOTOS', label: 'Photos', icon: 'photo_camera' },
+                { id: 'VIDEOS', label: 'Videos', icon: 'videocam' },
               ] as const
             ).map((pill) => (
               <button
@@ -836,6 +871,25 @@ export default function TeacherPortalPage() {
             ))}
           </div>
 
+          {roomFeedFilter === 'PHOTOS' || roomFeedFilter === 'VIDEOS' ? (
+            <MediaMasonryGallery
+              items={roomFeedItems
+                .filter((item) => item.room === activeRoom)
+                .filter((item) => Boolean(item.photoUrl || item.videoUrl))
+                .map((item): MediaGalleryItem => ({
+                  id: item.id,
+                  photoUrl: item.photoUrl ?? null,
+                  videoUrl: item.videoUrl ?? null,
+                  caption: item.notes || item.title,
+                  author: item.room || 'Classroom',
+                  audience: item.audience,
+                  dateLabel: item.time,
+                }))}
+              forcedFilter={roomFeedFilter}
+              hideHeader
+              searchQuery={search}
+            />
+          ) : (
           <div className="relative space-y-4 border-l-2 border-dashed border-gemini-border pl-6">
             <div className="relative -ml-6 pb-1 pt-1">
               <span className="inline-flex items-center rounded-full border border-gemini-border bg-gemini-surface px-3.5 py-1 font-mono text-[11px] font-semibold text-gemini-muted">
@@ -845,11 +899,11 @@ export default function TeacherPortalPage() {
 
             {roomFeedItems
               .filter((item) => item.room === activeRoom)
-              .filter((item) => {
-                if (roomFeedFilter === 'PHOTOS') return Boolean(item.photoUrl || item.videoUrl || item.type === 'Photo');
-                if (roomFeedFilter === 'ACTIVITIES') return !(item.photoUrl || item.videoUrl || item.type === 'Photo');
-                return true;
-              })
+              .filter((item) =>
+                roomFeedFilter === 'ACTIVITIES'
+                  ? !(item.photoUrl || item.videoUrl || item.type === 'Photo')
+                  : true,
+              )
               .map((item) => {
                 const iconName =
                   item.photoUrl || item.videoUrl || item.type === 'Photo'
@@ -912,6 +966,7 @@ export default function TeacherPortalPage() {
                 );
               })}
           </div>
+          )}
         </div>
 
         {/* Bottom WhatsApp-style Bar with Camera (no filter icon, no Xorbay Play text) */}
@@ -1097,14 +1152,28 @@ export default function TeacherPortalPage() {
                 <button
                   key={pk.id}
                   type="button"
-                  onClick={() => {
-                    setRoster((prev) =>
-                      prev.map((r) =>
-                        r.id === checkoutStudent.id ? { ...r, status: 'Checked Out' } : r,
-                      ),
-                    );
-                    showBanner('ok', `${checkoutStudent.name} checked out to ${pk.name}.`);
-                    setCheckoutStudent(null);
+                  onClick={async () => {
+                    if (!activeRoomId) return;
+                    try {
+                      await apiFetch('/attendance/check-out', {
+                        method: 'POST',
+                        roleOverride: 'TEACHER',
+                        body: JSON.stringify({
+                          student_id: checkoutStudent.id,
+                          room_id: activeRoomId,
+                          pickup_id: pk.id,
+                        }),
+                      });
+                      setRoster((prev) =>
+                        prev.map((r) =>
+                          r.id === checkoutStudent.id ? { ...r, status: 'Checked Out' } : r,
+                        ),
+                      );
+                      showBanner('ok', `${checkoutStudent.name} checked out to ${pk.name}.`);
+                      setCheckoutStudent(null);
+                    } catch (err) {
+                      showBanner('error', err instanceof Error ? err.message : 'Check-out failed.');
+                    }
                   }}
                   className="flex min-h-[48px] w-full items-center justify-between rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-left hover:bg-gemini-hover"
                 >
@@ -1552,10 +1621,16 @@ export default function TeacherPortalPage() {
       )}
       </>
       )}
-      {lightboxPhoto && (
+      {lightboxPhoto && (() => {
+        const photos = roomFeedItems
+          .filter((i) => i.room === activeRoom && Boolean(i.photoUrl))
+          .map((i) => i.photoUrl!);
+        const idx = photos.indexOf(lightboxPhoto);
+        const canNav = photos.length > 1 && idx !== -1;
+        return (
         <div
           onClick={() => setLightboxPhoto(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
         >
           <button
             type="button"
@@ -1565,14 +1640,41 @@ export default function TeacherPortalPage() {
           >
             <Icon name="close" size={22} />
           </button>
+          {canNav && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLightboxPhoto(photos[(idx - 1 + photos.length) % photos.length]);
+              }}
+              aria-label="Previous photo"
+              className="absolute left-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+            >
+              <Icon name="chevron_left" size={24} />
+            </button>
+          )}
           <img
             src={lightboxPhoto}
             alt="Full preview"
             onClick={(e) => e.stopPropagation()}
             className="max-h-[88vh] max-w-[92vw] rounded-2xl object-contain shadow-2xl"
           />
+          {canNav && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setLightboxPhoto(photos[(idx + 1) % photos.length]);
+              }}
+              aria-label="Next photo"
+              className="absolute right-4 flex h-10 w-10 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25"
+            >
+              <Icon name="chevron_right" size={24} />
+            </button>
+          )}
         </div>
-      )}
+        );
+      })()}
     </NotebookShell>
   );
 }

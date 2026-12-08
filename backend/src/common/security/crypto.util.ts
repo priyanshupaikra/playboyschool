@@ -25,7 +25,52 @@ function base64UrlDecode(input: string): string {
 }
 
 export function getJwtSecret(): string {
-  return process.env.JWT_SECRET || 'xorbay-local-dev-secret';
+  const secret = process.env.JWT_SECRET?.trim();
+  if (!secret) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('JWT_SECRET environment variable is required in production.');
+    }
+    return 'xorbay-local-dev-secret';
+  }
+  return secret;
+}
+
+export function getJwtRefreshSecret(): string {
+  const secret = process.env.JWT_REFRESH_SECRET?.trim();
+  if (!secret) {
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error('JWT_REFRESH_SECRET environment variable is required in production.');
+    }
+    return getJwtSecret();
+  }
+  return secret;
+}
+
+export function getResetOtpSecret(): string {
+  return process.env.RESET_OTP_SECRET?.trim() || getJwtSecret();
+}
+
+export function getPaymentEncKey(): string {
+  return process.env.PAYMENT_ENC_KEY?.trim() || getJwtSecret();
+}
+
+export function parseDurationSeconds(raw: string | undefined, fallbackSeconds: number): number {
+  if (!raw) return fallbackSeconds;
+  const trimmed = raw.trim().toLowerCase();
+  const match = /^(\d+)\s*([smhd]?)$/.exec(trimmed);
+  if (!match) return fallbackSeconds;
+  const value = Number(match[1]);
+  if (!Number.isFinite(value) || value <= 0) return fallbackSeconds;
+  switch (match[2]) {
+    case 'd':
+      return value * 86400;
+    case 'h':
+      return value * 3600;
+    case 'm':
+      return value * 60;
+    default:
+      return value;
+  }
 }
 
 export function signJwt(

@@ -55,3 +55,8 @@ export const RegisterDeviceSchema = z.object({
   platform: z.enum(['ios', 'android', 'web', 'kiosk']),
   push_token: z.string().min(1).optional(),
 });
+
+export const ChangePasswordSchema = z.object({
+  current_password: z.string().min(1).optional(),
+  new_password: z.string().min(6, 'Password must be at least 6 characters.'),
+});

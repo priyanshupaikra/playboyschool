@@ -20,12 +20,16 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     ctx: TenantContext,
     fn: (tx: Prisma.TransactionClient) => Promise<T>,
   ): Promise<T> {
-    return this.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT set_config('app.org_id', ${ctx.orgId}, true)`;
-      await tx.$executeRaw`SELECT set_config('app.branch_id', ${ctx.branchId ?? ''}, true)`;
-      await tx.$executeRaw`SELECT set_config('app.role', ${ctx.role}, true)`;
-      await tx.$executeRaw`SELECT set_config('app.user_id', ${ctx.userId}, true)`;
-      return fn(tx);
-    });
+    return this.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT
+          set_config('app.org_id', ${ctx.orgId}, true),
+          set_config('app.branch_id', ${ctx.branchId ?? ''}, true),
+          set_config('app.role', ${ctx.role}, true),
+          set_config('app.user_id', ${ctx.userId}, true)`;
+        return fn(tx);
+      },
+      { maxWait: 10000, timeout: 30000 },
+    );
   }
 }

@@ -6,6 +6,7 @@ import { TenantContext } from '../../common/middleware/tenant-context.middleware
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import {
   AcceptInviteSchema,
+  ChangePasswordSchema,
   LoginSchema,
   OtpSchema,
   RefreshSchema,
@@ -83,5 +84,15 @@ export class AuthController {
     body: ReturnType<typeof RegisterDeviceSchema.parse>,
   ) {
     return this.authService.registerDevice(ctx, body);
+  }
+
+  @Post('auth/change-password')
+  @HttpCode(HttpStatus.OK)
+  changePassword(
+    @Tenant() ctx: TenantContext,
+    @Body(new ZodValidationPipe(ChangePasswordSchema))
+    body: ReturnType<typeof ChangePasswordSchema.parse>,
+  ) {
+    return this.authService.changePassword(ctx, body);
   }
 }

@@ -185,17 +185,18 @@ export class FamilyService {
         assignments.map((a) => [a.studentId, roomMap.get(a.roomId) ?? 'Classroom']),
       );
 
-      // Today's attendance (Check-In / Check-Out) events for linked students
-      const startOfDay = new Date();
-      startOfDay.setHours(0, 0, 0, 0);
+      // Recent attendance (Check-In / Check-Out) events strictly for linked students
+      const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
       const attendanceEvents = studentIds.length
         ? await tx.attendanceEvent.findMany({
             where: {
               organizationId: ctx.orgId,
               studentId: { in: studentIds },
-              occurredAt: { gte: startOfDay },
+              type: { in: ['CHECK_IN', 'CHECK_OUT'] },
+              occurredAt: { gte: sevenDaysAgo },
             },
             orderBy: { occurredAt: 'desc' },
+            take: 30,
           })
         : [];
 
@@ -276,8 +277,7 @@ export class FamilyService {
   async getStatus(ctx: TenantContext) {
     return this.prisma.withTenantContext(ctx, async (tx) => {
       const links = await this.getApprovedGuardianships(tx, ctx);
-      const todayStart = new Date();
-      todayStart.setUTCHours(0, 0, 0, 0);
+      const last24Hours = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
       const statuses = await Promise.all(
         links.map(async (link) => {
@@ -293,7 +293,7 @@ export class FamilyService {
           });
 
           const latestEv = await tx.attendanceEvent.findFirst({
-            where: { studentId: link.studentId, occurredAt: { gte: todayStart } },
+            where: { studentId: link.studentId, occurredAt: { gte: last24Hours } },
             orderBy: { occurredAt: 'desc' },
           });
 
@@ -503,10 +503,16 @@ export class FamilyService {
           studentId: { in: studentIds },
           status: { in: [InvoiceStatus.ISSUED, InvoiceStatus.PARTIALLY_PAID, InvoiceStatus.OVERDUE] },
         },
+        include: { payments: true },
         orderBy: { dueDate: 'asc' },
       });
 
-      const balanceDueMinor = openInvoices.reduce((sum, i) => sum + Number(i.totalMinor), 0);
+      const balanceDueMinor = openInvoices.reduce((sum, i) => {
+        const paid = i.payments
+          .filter((p) => p.status === 'SETTLED')
+          .reduce((pSum, p) => pSum + Number(p.amountMinor), 0);
+        return sum + Math.max(0, Number(i.totalMinor) - paid);
+      }, 0);
       const autopayMethod = await tx.paymentMethod.findFirst({
         where: { organizationId: ctx.orgId, payerId: ctx.userId, isAutopay: true },
       });
@@ -523,15 +529,150 @@ export class FamilyService {
   async listFamilyInvoices(ctx: TenantContext) {
     return this.prisma.withTenantContext(ctx, async (tx) => {
       const payableLinks = await this.getApprovedGuardianships(tx, ctx, true);
+      const studentIds = payableLinks.map((l) => l.studentId);
+
+      const assignments = studentIds.length
+        ? await tx.roomAssignment.findMany({
+            where: {
+              organizationId: ctx.orgId,
+              studentId: { in: studentIds },
+              assignedTo: null,
+            },
+            include: { room: true },
+          })
+        : [];
+
+      type RawRoomFeeItem = {
+        id?: string;
+        title?: string;
+        category?: string;
+        amount_minor?: number;
+        frequency?: string;
+      };
+
+      const now = new Date();
+      const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+      const monthEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 0));
+
+      let feeDistribution: Array<{
+        id: string;
+        title: string;
+        category: string;
+        frequency: string;
+        amount: number;
+      }> = [];
+      let primaryRoomName: string | null = null;
+
+      for (const a of assignments) {
+        const room = a.room;
+        if (!room) continue;
+        const baseMinor = Number(room.baseFeeMinor) || 0;
+        const rawItems = Array.isArray(room.feeItems)
+          ? (room.feeItems as unknown as RawRoomFeeItem[])
+          : [];
+        const itemsMinor = rawItems.reduce((sum, i) => sum + (Number(i.amount_minor) || 0), 0);
+        const totalFeeMinor = baseMinor + itemsMinor;
+
+        if (!primaryRoomName) {
+          primaryRoomName = room.name;
+          feeDistribution = [
+            ...(baseMinor > 0
+              ? [
+                  {
+                    id: 'base-tuition',
+                    title: 'Base Room Tuition',
+                    category: 'TUITION',
+                    frequency: 'Monthly',
+                    amount: Math.round(baseMinor / 100),
+                  },
+                ]
+              : []),
+            ...rawItems.map((i, idx) => ({
+              id: i.id || `item-${idx}`,
+              title: i.title || 'Class Fee',
+              category: i.category || 'ACTIVITY',
+              frequency: i.frequency || 'Monthly',
+              amount: Math.round((Number(i.amount_minor) || 0) / 100),
+            })),
+          ];
+        }
+
+        if (totalFeeMinor > 0) {
+          const lineData = [
+            ...(baseMinor > 0
+              ? [{ description: `${room.name} — Base Room Tuition`, amountMinor: BigInt(baseMinor) }]
+              : []),
+            ...rawItems
+              .filter((i) => (Number(i.amount_minor) || 0) > 0)
+              .map((i) => ({
+                description: i.title || 'Class Fee',
+                amountMinor: BigInt(Number(i.amount_minor) || 0),
+              })),
+          ];
+
+          const openInv = await tx.invoice.findFirst({
+            where: {
+              organizationId: ctx.orgId,
+              studentId: a.studentId,
+              status: { in: [InvoiceStatus.ISSUED, InvoiceStatus.PARTIALLY_PAID, InvoiceStatus.OVERDUE] },
+            },
+            include: { payments: true },
+            orderBy: { createdAt: 'desc' },
+          });
+
+          if (!openInv) {
+            const hasPaidThisMonth = await tx.invoice.findFirst({
+              where: {
+                organizationId: ctx.orgId,
+                studentId: a.studentId,
+                status: InvoiceStatus.PAID,
+                createdAt: { gte: monthStart },
+              },
+            });
+            if (!hasPaidThisMonth) {
+              await tx.invoice.create({
+                data: {
+                  organizationId: ctx.orgId,
+                  branchId: room.branchId,
+                  studentId: a.studentId,
+                  status: InvoiceStatus.ISSUED,
+                  totalMinor: BigInt(totalFeeMinor),
+                  currency: 'INR',
+                  dueDate: monthEnd,
+                  lines: { create: lineData },
+                },
+              });
+            }
+          } else if (
+            openInv.status === InvoiceStatus.ISSUED &&
+            openInv.payments.length === 0 &&
+            Number(openInv.totalMinor) !== totalFeeMinor
+          ) {
+            await tx.invoiceLine.deleteMany({ where: { invoiceId: openInv.id } });
+            await tx.invoice.update({
+              where: { id: openInv.id },
+              data: {
+                totalMinor: BigInt(totalFeeMinor),
+                lines: { create: lineData },
+              },
+            });
+          }
+        }
+      }
+
       const invoices = await tx.invoice.findMany({
         where: {
           organizationId: ctx.orgId,
-          studentId: { in: payableLinks.map((l) => l.studentId) },
+          studentId: { in: studentIds },
         },
         include: { lines: true, payments: true },
         orderBy: { createdAt: 'desc' },
       });
-      return { invoices: invoices.map((i) => this.billingService.serializeInvoice(i)) };
+      return {
+        invoices: invoices.map((i) => this.billingService.serializeInvoice(i)),
+        fee_distribution: feeDistribution,
+        room_name: primaryRoomName,
+      };
     });
   }
 
@@ -629,6 +770,82 @@ export class FamilyService {
 
     await this.redis.set(cacheKey, JSON.stringify(result), 86400);
     return result;
+  }
+
+  getActiveGateway() {
+    return { gateway: this.billingService.getActiveGateway() };
+  }
+
+  async createFamilyPaymentOrder(ctx: TenantContext, invoiceId: string, amountMinor?: number) {
+    await this.prisma.withTenantContext(ctx, async (tx) => {
+      const invoice = await tx.invoice.findFirst({
+        where: { id: invoiceId, organizationId: ctx.orgId },
+      });
+      if (!invoice) {
+        throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Invoice not found.');
+      }
+      await this.assertStudentLinked(tx, ctx, invoice.studentId, true);
+    });
+    return this.billingService.createPaymentOrder(ctx, invoiceId, amountMinor);
+  }
+
+  async verifyFamilyPayment(
+    ctx: TenantContext,
+    invoiceId: string,
+    input: {
+      gateway?: 'cashfree' | 'razorpay';
+      order_id?: string;
+      razorpay_order_id?: string;
+      razorpay_payment_id?: string;
+      razorpay_signature?: string;
+      amount_minor?: number;
+    },
+  ) {
+    await this.prisma.withTenantContext(ctx, async (tx) => {
+      const invoice = await tx.invoice.findFirst({
+        where: { id: invoiceId, organizationId: ctx.orgId },
+      });
+      if (!invoice) {
+        throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Invoice not found.');
+      }
+      await this.assertStudentLinked(tx, ctx, invoice.studentId, true);
+    });
+    return this.billingService.verifyPayment(ctx, invoiceId, input);
+  }
+
+  async createFamilyRazorpayOrder(ctx: TenantContext, invoiceId: string, amountMinor?: number) {
+    await this.prisma.withTenantContext(ctx, async (tx) => {
+      const invoice = await tx.invoice.findFirst({
+        where: { id: invoiceId, organizationId: ctx.orgId },
+      });
+      if (!invoice) {
+        throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Invoice not found.');
+      }
+      await this.assertStudentLinked(tx, ctx, invoice.studentId, true);
+    });
+    return this.billingService.createRazorpayOrder(ctx, invoiceId, amountMinor);
+  }
+
+  async verifyFamilyRazorpayPayment(
+    ctx: TenantContext,
+    invoiceId: string,
+    input: {
+      razorpay_order_id: string;
+      razorpay_payment_id: string;
+      razorpay_signature: string;
+      amount_minor?: number;
+    },
+  ) {
+    await this.prisma.withTenantContext(ctx, async (tx) => {
+      const invoice = await tx.invoice.findFirst({
+        where: { id: invoiceId, organizationId: ctx.orgId },
+      });
+      if (!invoice) {
+        throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Invoice not found.');
+      }
+      await this.assertStudentLinked(tx, ctx, invoice.studentId, true);
+    });
+    return this.billingService.verifyRazorpayPayment(ctx, invoiceId, input);
   }
 
   async attachPaymentMethod(

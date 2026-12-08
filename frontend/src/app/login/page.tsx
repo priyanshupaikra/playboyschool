@@ -37,12 +37,13 @@ export default function LoginPage() {
   const [otpSent, setOtpSent] = useState(false);
   const [otpInfo, setOtpInfo] = useState<string | null>(null);
 
-  const finishAuth = async (accessToken: string) => {
+  const finishAuth = async (accessToken: string, refreshToken?: string) => {
     const claims = decodeJwtPayload(accessToken);
     const role = claims.role ?? 'PARENT';
 
     setSession({
       token: accessToken,
+      ...(refreshToken ? { refreshToken } : {}),
       userId: claims.sub,
       orgId: claims.org_id,
       branchId: claims.branch_id,
@@ -78,11 +79,11 @@ export default function LoginPage() {
     setError(null);
     setLoading(true);
     try {
-      const res = await apiFetch<{ access_token: string }>('/auth/login', {
+      const res = await apiFetch<{ access_token: string; refresh_token?: string }>('/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email: email.trim(), password }),
       });
-      await finishAuth(res.access_token);
+      await finishAuth(res.access_token, res.refresh_token);
     } catch {
       setError('Invalid email or password. Please try again.');
     } finally {
@@ -96,16 +97,12 @@ export default function LoginPage() {
     setOtpInfo(null);
     setLoading(true);
     try {
-      const res = await apiFetch<{ status: string; dev_otp?: string }>('/auth/otp', {
+      await apiFetch<{ status: string }>('/auth/otp', {
         method: 'POST',
         body: JSON.stringify({ phone: phone.trim() }),
       });
       setOtpSent(true);
-      setOtpInfo(
-        res.dev_otp
-          ? `OTP sent to ${phone.trim()} (Dev code: ${res.dev_otp})`
-          : `OTP sent to ${phone.trim()}.`,
-      );
+      setOtpInfo(`OTP sent to ${phone.trim()}.`);
     } catch (err) {
       setOtpSent(false);
       setError(err instanceof Error ? err.message : 'This phone number is not registered.');
@@ -119,11 +116,11 @@ export default function LoginPage() {
     setError(null);
     setLoading(true);
     try {
-      const res = await apiFetch<{ access_token: string }>('/auth/otp', {
+      const res = await apiFetch<{ access_token: string; refresh_token?: string }>('/auth/otp', {
         method: 'POST',
         body: JSON.stringify({ phone: phone.trim(), code: otpCode.trim() }),
       });
-      await finishAuth(res.access_token);
+      await finishAuth(res.access_token, res.refresh_token);
     } catch {
       setError('Invalid or expired OTP. Please try again.');
     } finally {

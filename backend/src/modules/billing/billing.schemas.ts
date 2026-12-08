@@ -38,3 +38,28 @@ export const AutopayConfigSchema = z.object({
   invoice_id: z.string().uuid().optional(),
   trigger_now: z.boolean().default(false),
 });
+
+export const CollectInvoiceSchema = z.object({
+  amount_minor: z.number().int().positive().optional(),
+  method: z.string().min(1).default('CASH'),
+});
+
+export const CreateRazorpayOrderSchema = z.object({
+  amount_minor: z.number().int().positive().optional(),
+});
+
+export const VerifyRazorpayPaymentSchema = z.object({
+  razorpay_order_id: z.string().min(1),
+  razorpay_payment_id: z.string().min(1),
+  razorpay_signature: z.string().min(1),
+  amount_minor: z.number().int().positive().optional(),
+});
+
+export const VerifyPaymentSchema = z.object({
+  gateway: z.enum(['cashfree', 'razorpay']).optional(),
+  order_id: z.string().min(1).optional(),
+  razorpay_order_id: z.string().min(1).optional(),
+  razorpay_payment_id: z.string().min(1).optional(),
+  razorpay_signature: z.string().min(1).optional(),
+  amount_minor: z.number().int().positive().optional(),
+});

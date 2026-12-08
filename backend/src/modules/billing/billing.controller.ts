@@ -16,10 +16,14 @@ import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe';
 import {
   AttendanceChargesSchema,
   AutopayConfigSchema,
+  CollectInvoiceSchema,
   CreateChargeSchema,
+  CreateRazorpayOrderSchema,
   CreateTuitionPlanSchema,
   ImportRatesSchema,
   LateFeeSchema,
+  VerifyPaymentSchema,
+  VerifyRazorpayPaymentSchema,
 } from './billing.schemas';
 import { BillingService } from './billing.service';
 
@@ -102,5 +106,65 @@ export class BillingController {
   @Get('exports/:type')
   exportReport(@Tenant() ctx: TenantContext, @Param('type') type: 'tax' | 'settlement') {
     return this.billingService.exportReport(ctx, type);
+  }
+
+  @Post('invoices/:id/collect')
+  @HttpCode(HttpStatus.OK)
+  collectInvoice(
+    @Tenant() ctx: TenantContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(CollectInvoiceSchema))
+    body: ReturnType<typeof CollectInvoiceSchema.parse>,
+  ) {
+    return this.billingService.collectInvoice(ctx, id, body);
+  }
+
+  @Get('gateway')
+  getGateway() {
+    return { gateway: this.billingService.getActiveGateway() };
+  }
+
+  @Post('invoices/:id/payment/order')
+  @HttpCode(HttpStatus.CREATED)
+  createPaymentOrder(
+    @Tenant() ctx: TenantContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(CreateRazorpayOrderSchema))
+    body: ReturnType<typeof CreateRazorpayOrderSchema.parse>,
+  ) {
+    return this.billingService.createPaymentOrder(ctx, id, body.amount_minor);
+  }
+
+  @Post('invoices/:id/payment/verify')
+  @HttpCode(HttpStatus.OK)
+  verifyPayment(
+    @Tenant() ctx: TenantContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(VerifyPaymentSchema))
+    body: ReturnType<typeof VerifyPaymentSchema.parse>,
+  ) {
+    return this.billingService.verifyPayment(ctx, id, body);
+  }
+
+  @Post('invoices/:id/razorpay/order')
+  @HttpCode(HttpStatus.CREATED)
+  createRazorpayOrder(
+    @Tenant() ctx: TenantContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(CreateRazorpayOrderSchema))
+    body: ReturnType<typeof CreateRazorpayOrderSchema.parse>,
+  ) {
+    return this.billingService.createRazorpayOrder(ctx, id, body.amount_minor);
+  }
+
+  @Post('invoices/:id/razorpay/verify')
+  @HttpCode(HttpStatus.OK)
+  verifyRazorpayPayment(
+    @Tenant() ctx: TenantContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(VerifyRazorpayPaymentSchema))
+    body: ReturnType<typeof VerifyRazorpayPaymentSchema.parse>,
+  ) {
+    return this.billingService.verifyRazorpayPayment(ctx, id, body);
   }
 }

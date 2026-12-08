@@ -95,6 +95,14 @@ export function NotebookShell({
   const [openMenu, setOpenMenu] = useState<null | 'portal' | 'settings' | 'apps' | 'avatar' | 'bell'>(null);
   const [usageModalOpen, setUsageModalOpen] = useState(false);
   const [userSettingsOpen, setUserSettingsOpen] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showCurrentPwd, setShowCurrentPwd] = useState(false);
+  const [showNewPwd, setShowNewPwd] = useState(false);
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordFeedback, setPasswordFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
   const [notificationsEnabled, setNotificationsEnabled] = useState(true);
   const [promptText, setPromptText] = useState('');
   const [displayName, setDisplayName] = useState<string | null>(null);
@@ -418,6 +426,21 @@ export function NotebookShell({
                     <span>Academy Settings</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPasswordFeedback(null);
+                    setCurrentPassword('');
+                    setNewPassword('');
+                    setConfirmPassword('');
+                    setChangePasswordOpen(true);
+                    setOpenMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-2xl px-3 py-2 text-sm hover:bg-gemini-hover"
+                >
+                  <Icon name="lock_reset" size={18} />
+                  <span>Change Password</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -758,8 +781,157 @@ export function NotebookShell({
                 </div>
                 <div className="text-gemini-muted">{roleBadge}</div>
               </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setUserSettingsOpen(false);
+                  setPasswordFeedback(null);
+                  setCurrentPassword('');
+                  setNewPassword('');
+                  setConfirmPassword('');
+                  setChangePasswordOpen(true);
+                }}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full border border-gemini-border bg-gemini-surface text-xs font-semibold text-gemini-text transition hover:bg-gemini-hover"
+              >
+                <Icon name="lock_reset" size={16} />
+                <span>Change Password</span>
+              </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Change Password Modal */}
+      {changePasswordOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setPasswordFeedback(null);
+              if (newPassword.length < 6) {
+                setPasswordFeedback({ type: 'error', text: 'New password must be at least 6 characters.' });
+                return;
+              }
+              if (newPassword !== confirmPassword) {
+                setPasswordFeedback({ type: 'error', text: 'New passwords do not match.' });
+                return;
+              }
+              setPasswordBusy(true);
+              try {
+                await apiFetch('/auth/change-password', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    ...(currentPassword ? { current_password: currentPassword } : {}),
+                    new_password: newPassword,
+                  }),
+                });
+                setPasswordFeedback({ type: 'ok', text: 'Password updated successfully.' });
+                setCurrentPassword('');
+                setNewPassword('');
+                setConfirmPassword('');
+              } catch (err) {
+                setPasswordFeedback({
+                  type: 'error',
+                  text: err instanceof Error ? err.message : 'Unable to change password.',
+                });
+              } finally {
+                setPasswordBusy(false);
+              }
+            }}
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-4xl bg-gemini-elevated p-6 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-medium">Change Password</h3>
+              <button
+                type="button"
+                onClick={() => setChangePasswordOpen(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-gemini-surface hover:bg-gemini-hover"
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-gemini-muted">
+              Update the password for {displayName || roleBadge}.
+            </p>
+
+            {passwordFeedback && (
+              <div
+                className={`mt-3 rounded-2xl px-3.5 py-2.5 text-xs font-medium ${
+                  passwordFeedback.type === 'ok'
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-red-500/15 text-red-700 dark:text-red-300'
+                }`}
+              >
+                {passwordFeedback.text}
+              </div>
+            )}
+
+            <div className="mt-4 space-y-3">
+              <div className="relative">
+                <input
+                  type={showCurrentPwd ? 'text' : 'password'}
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Current password"
+                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 pr-10 text-sm focus:border-gemini-primary focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCurrentPwd((v) => !v)}
+                  aria-label="Toggle current password visibility"
+                  className="absolute right-3 top-2.5 text-gemini-muted hover:text-gemini-text"
+                >
+                  <Icon name={showCurrentPwd ? 'visibility_off' : 'visibility'} size={18} />
+                </button>
+              </div>
+              <div className="relative">
+                <input
+                  type={showNewPwd ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="New password (min 6 characters)"
+                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 pr-10 text-sm focus:border-gemini-primary focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNewPwd((v) => !v)}
+                  aria-label="Toggle new password visibility"
+                  className="absolute right-3 top-2.5 text-gemini-muted hover:text-gemini-text"
+                >
+                  <Icon name={showNewPwd ? 'visibility_off' : 'visibility'} size={18} />
+                </button>
+              </div>
+              <input
+                type={showNewPwd ? 'text' : 'password'}
+                required
+                minLength={6}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Confirm new password"
+                className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:border-gemini-primary focus:outline-none"
+              />
+            </div>
+
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setChangePasswordOpen(false)}
+                className="min-h-[44px] flex-1 rounded-full bg-gemini-surface text-xs font-medium"
+              >
+                Close
+              </button>
+              <button
+                type="submit"
+                disabled={passwordBusy}
+                className="min-h-[44px] flex-1 rounded-full bg-gemini-pill text-xs font-semibold text-gemini-pillText disabled:opacity-50"
+              >
+                {passwordBusy ? 'Updating...' : 'Update Password'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

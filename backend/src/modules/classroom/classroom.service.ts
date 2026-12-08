@@ -65,17 +65,18 @@ export class ClassroomService {
         }
       }
 
+      const existingActivities = await tx.activity.findMany({
+        where: {
+          organizationId: ctx.orgId,
+          clientEventId,
+          studentId: { in: input.student_ids },
+        },
+      });
+      const existingByStudentId = new Map(existingActivities.map((a) => [a.studentId, a]));
+
       const created = [];
       for (const studentId of input.student_ids) {
-        const existing = await tx.activity.findUnique({
-          where: {
-            organizationId_clientEventId_studentId: {
-              organizationId: ctx.orgId,
-              clientEventId,
-              studentId,
-            },
-          },
-        });
+        const existing = existingByStudentId.get(studentId);
         if (existing) {
           created.push(existing);
           continue;

@@ -21,6 +21,7 @@ export interface DevSession {
   fullName?: string;
   parentRelation?: 'FATHER' | 'MOTHER' | 'GUARDIAN';
   token?: string;
+  refreshToken?: string;
 }
 
 const DEFAULT_SESSION: DevSession = {
@@ -46,29 +47,82 @@ export function setSession(patch: Partial<DevSession>) {
   window.localStorage.setItem('xorbay_session', JSON.stringify(next));
 }
 
+let inFlightRefresh: Promise<string | null> | null = null;
+
+async function refreshAccessToken(): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  if (inFlightRefresh) return inFlightRefresh;
+
+  const session = getSession();
+  if (!session.refreshToken) return null;
+
+  inFlightRefresh = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: session.refreshToken }),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { access_token?: string; refresh_token?: string };
+      if (!data.access_token) return null;
+      setSession({
+        token: data.access_token,
+        ...(data.refresh_token ? { refreshToken: data.refresh_token } : {}),
+      });
+      return data.access_token;
+    } catch {
+      return null;
+    } finally {
+      inFlightRefresh = null;
+    }
+  })();
+
+  return inFlightRefresh;
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit & { roleOverride?: PortalRole } = {},
 ): Promise<T> {
   const session = getSession();
-  const headers = new Headers(options.headers);
-  if (options.body !== undefined) {
-    headers.set('Content-Type', 'application/json');
-  }
+  const buildHeaders = (tokenOverride?: string) => {
+    const headers = new Headers(options.headers);
+    if (options.body !== undefined) {
+      headers.set('Content-Type', 'application/json');
+    }
+    const activeToken = tokenOverride ?? session.token;
+    if (activeToken) {
+      headers.set('Authorization', `Bearer ${activeToken}`);
+    } else {
+      headers.set('x-org-id', session.orgId);
+      headers.set('x-branch-id', session.branchId);
+      headers.set('x-user-id', session.userId);
+      headers.set('x-role', options.roleOverride ?? session.role);
+    }
+    return headers;
+  };
 
-  if (session.token) {
-    headers.set('Authorization', `Bearer ${session.token}`);
-  } else {
-    headers.set('x-org-id', session.orgId);
-    headers.set('x-branch-id', session.branchId);
-    headers.set('x-user-id', session.userId);
-    headers.set('x-role', options.roleOverride ?? session.role);
-  }
-
-  const res = await fetch(`${API_BASE}${path}`, {
+  let res = await fetch(`${API_BASE}${path}`, {
     ...options,
-    headers,
+    headers: buildHeaders(),
   });
+
+  if (
+    res.status === 401 &&
+    session.token &&
+    !path.startsWith('/auth/refresh') &&
+    !path.startsWith('/auth/login') &&
+    typeof window !== 'undefined'
+  ) {
+    const nextToken = await refreshAccessToken();
+    if (nextToken) {
+      res = await fetch(`${API_BASE}${path}`, {
+        ...options,
+        headers: buildHeaders(nextToken),
+      });
+    }
+  }
 
   if (!res.ok) {
     if (res.status === 401 && session.token && typeof window !== 'undefined') {
