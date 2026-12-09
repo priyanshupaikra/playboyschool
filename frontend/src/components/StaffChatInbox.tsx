@@ -30,6 +30,7 @@ export function StaffChatInbox({ mode, channel = 'ALL', searchQuery = '' }: Staf
   const [draft, setDraft] = useState('');
   const [photoDraft, setPhotoDraft] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -117,9 +118,11 @@ export function StaffChatInbox({ mode, channel = 'ALL', searchQuery = '' }: Staf
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (sendingRef.current || sending) return;
     const text = draft.trim();
     if ((!text && !photoDraft) || !activeThread?.id) return;
     const body = photoDraft ? `[PHOTO:${photoDraft}]${text ? `\n${text}` : ''}` : text;
+    sendingRef.current = true;
     setSending(true);
     try {
       await apiFetch(`/messages/threads/${activeThread.id}/messages`, {
@@ -134,6 +137,7 @@ export function StaffChatInbox({ mode, channel = 'ALL', searchQuery = '' }: Staf
       setPhotoDraft(null);
       await Promise.all([messagesQuery.refetch(), threadsQuery.refetch()]);
     } finally {
+      sendingRef.current = false;
       setSending(false);
     }
   };

@@ -610,7 +610,61 @@ export class AttendanceService {
             : {}),
         },
       });
-      return { rooms };
+      const roomIds = rooms.map((r) => r.id);
+      const last24Hours = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+      const [assignments, events] = roomIds.length
+        ? await Promise.all([
+            tx.roomAssignment.findMany({
+              where: { organizationId: ctx.orgId, roomId: { in: roomIds }, assignedTo: null },
+              include: {
+                student: {
+                  include: { allergies: true },
+                },
+              },
+            }),
+            tx.attendanceEvent.findMany({
+              where: {
+                organizationId: ctx.orgId,
+                roomId: { in: roomIds },
+                occurredAt: { gte: last24Hours },
+              },
+              orderBy: { occurredAt: 'desc' },
+            }),
+          ])
+        : [[], []];
+
+      const latestByRoomStudent = new Map<string, string>();
+      for (const e of events) {
+        const key = `${e.roomId}:${e.studentId}`;
+        if (!latestByRoomStudent.has(key)) {
+          latestByRoomStudent.set(key, e.type);
+        }
+      }
+
+      const enrichedRooms = rooms.map((r) => {
+        const roomAssignments = assignments.filter((a) => a.roomId === r.id);
+        let checkedInCount = 0;
+        let checkedOutCount = 0;
+        let allergyCount = 0;
+        for (const a of roomAssignments) {
+          const st = latestByRoomStudent.get(`${r.id}:${a.studentId}`);
+          if (st === 'CHECK_IN' || st === 'TRANSFER_IN') checkedInCount += 1;
+          else if (st === 'CHECK_OUT') checkedOutCount += 1;
+          if ((a.student.allergies ?? []).some((al) => (al.allergens ?? []).length > 0)) {
+            allergyCount += 1;
+          }
+        }
+        return {
+          ...r,
+          total_students: roomAssignments.length,
+          checked_in_count: checkedInCount,
+          checked_out_count: checkedOutCount,
+          allergy_count: allergyCount,
+        };
+      });
+
+      return { rooms: enrichedRooms };
     });
   }
 
@@ -678,11 +732,9 @@ export class AttendanceService {
               allergies: true,
               approvedPickups: true,
               guardianships: {
-                where: {
-                  relation: { in: ['FATHER', 'MOTHER', 'Father', 'Mother', 'father', 'mother'] },
-                },
+                where: { approvedByAdmin: true },
                 include: {
-                  guardian: { select: { fullName: true, phone: true } },
+                  guardian: { select: { id: true, fullName: true, phone: true } },
                 },
               },
             },
@@ -712,7 +764,9 @@ export class AttendanceService {
         assignments.map(async (a) => {
           const pickups = [...a.student.approvedPickups];
           for (const g of a.student.guardianships) {
-            const relLabel = g.relation.toUpperCase() === 'FATHER' ? 'Father' : 'Mother';
+            const upperRel = g.relation.toUpperCase();
+            if (upperRel !== 'FATHER' && upperRel !== 'MOTHER') continue;
+            const relLabel = upperRel === 'FATHER' ? 'Father' : 'Mother';
             const exists = pickups.some(
               (p) =>
                 p.fullName.toLowerCase() === g.guardian.fullName.toLowerCase() &&
@@ -749,6 +803,13 @@ export class AttendanceService {
               id: p.id,
               name: p.fullName,
               relation: p.relation,
+              phone: p.phone ?? null,
+            })),
+            parents: a.student.guardianships.map((g) => ({
+              id: g.id,
+              name: g.guardian.fullName,
+              relation: g.relation,
+              phone: g.guardian.phone ?? null,
             })),
           };
         }),

@@ -23,7 +23,8 @@ interface RosterStudent {
   name: string;
   status: 'Checked In' | 'Checked Out' | 'Not Checked In' | 'Absent';
   allergies: string[];
-  approvedPickups: Array<{ id: string; name: string; relation: string }>;
+  approvedPickups: Array<{ id: string; name: string; relation: string; phone?: string | null }>;
+  parents: Array<{ id: string; name: string; relation: string; phone?: string | null }>;
 }
 
 export default function TeacherPortalPage() {
@@ -31,7 +32,8 @@ export default function TeacherPortalPage() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [activeRoom, setActiveRoom] = useState('');
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
-  const [teacherView, setTeacherView] = useState<'home' | 'roster' | 'media' | 'chats'>('home');
+  const [teacherView, setTeacherView] = useState<'home' | 'classes' | 'roster' | 'media' | 'chats'>('home');
+  const [contactStudent, setContactStudent] = useState<RosterStudent | null>(null);
   const [search, setSearch] = useState('');
   const [banner, setBanner] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
   const [checkoutStudent, setCheckoutStudent] = useState<RosterStudent | null>(null);
@@ -39,29 +41,149 @@ export default function TeacherPortalPage() {
   const [rooms, setRooms] = useState<string[]>([]);
   const [roomsLoading, setRoomsLoading] = useState(true);
   const [roomIdMap, setRoomIdMap] = useState<Record<string, string>>({});
+  const [roomStatsMap, setRoomStatsMap] = useState<
+    Record<string, { total: number; checkedIn: number; checkedOut: number; allergies: number }>
+  >({});
+  const [roomMetaMap, setRoomMetaMap] = useState<
+    Record<string, { id: string; classCode?: string; ageBand?: string; maxRatio?: number }>
+  >({});
 
-  useEffect(() => {
+  const fetchTeacherRooms = React.useCallback((selectFirst = false) => {
     apiFetch<{
-      rooms: Array<{ id: string; name: string; ageBand?: string; age_band?: string }>;
+      rooms: Array<{
+        id: string;
+        name: string;
+        ageBand?: string;
+        age_band?: string;
+        classCode?: string;
+        class_code?: string;
+        maxRatio?: number;
+        max_ratio?: number;
+        total_students?: number;
+        checked_in_count?: number;
+        checked_out_count?: number;
+        allergy_count?: number;
+      }>;
     }>('/teacher/rooms', { roleOverride: 'TEACHER' })
       .then((res) => {
         const fetched = res.rooms ?? [];
         if (fetched.length === 0) return;
         const map: Record<string, string> = {};
+        const stats: Record<
+          string,
+          { total: number; checkedIn: number; checkedOut: number; allergies: number }
+        > = {};
+        const meta: Record<
+          string,
+          { id: string; classCode?: string; ageBand?: string; maxRatio?: number }
+        > = {};
         const labels = fetched.map((r) => {
           const band = r.ageBand ?? r.age_band ?? '';
           const label = band ? `${r.name} (${band})` : r.name;
           map[label] = r.id;
+          stats[label] = {
+            total: r.total_students ?? 0,
+            checkedIn: r.checked_in_count ?? 0,
+            checkedOut: r.checked_out_count ?? 0,
+            allergies: r.allergy_count ?? 0,
+          };
+          meta[label] = {
+            id: r.id,
+            classCode: r.classCode ?? r.class_code,
+            ageBand: band,
+            maxRatio: r.maxRatio ?? r.max_ratio,
+          };
           return label;
         });
         setRoomIdMap(map);
+        setRoomStatsMap(stats);
+        setRoomMetaMap(meta);
         setRooms(labels);
-        setActiveRoom(labels[0]);
-        setActiveRoomId(fetched[0].id);
+        if (selectFirst) {
+          setActiveRoom(labels[0]);
+          setActiveRoomId(fetched[0].id);
+        }
       })
       .catch(() => undefined)
       .finally(() => setRoomsLoading(false));
   }, []);
+
+  useEffect(() => {
+    fetchTeacherRooms(true);
+  }, [fetchTeacherRooms]);
+
+  const fetchRoomActivities = React.useCallback(
+    (roomId: string, roomLabel: string) => {
+      apiFetch<{
+        activities: Array<{
+          id: string;
+          type: string;
+          occurred_at: string;
+          is_mine?: boolean;
+          author_name?: string;
+          data?: Record<string, unknown>;
+          student_names?: string[];
+          photo_url?: string | null;
+          video_url?: string | null;
+        }>;
+      }>(`/activities?room_id=${roomId}`, { roleOverride: 'TEACHER' })
+        .then((res) => {
+          const fetched = res.activities ?? [];
+          const mapped = fetched.map((a) => {
+            const d = a.data ?? {};
+            const isAll = d.audience_mode === 'ALL';
+            const names = a.student_names ?? [];
+            const audience = isAll
+              ? 'All Class'
+              : names.length > 0
+                ? `Tagged: ${names.join(', ')}`
+                : 'All Class';
+            const typeLabel =
+              a.type === 'PHOTO' || a.photo_url || a.video_url
+                ? 'Photo'
+                : a.type === 'NOTE'
+                  ? 'Today Plan'
+                  : a.type;
+            return {
+              id: a.id,
+              room: roomLabel,
+              type: typeLabel,
+              title:
+                typeof d.title === 'string' && d.title
+                  ? d.title
+                  : a.author_name
+                    ? `${typeLabel} · ${a.author_name}`
+                    : typeLabel,
+              authorName: a.author_name || 'Class Teacher',
+              isMine: a.is_mine ?? true,
+              notes: typeof d.notes === 'string' ? d.notes : '',
+              audience,
+              isAllClass: isAll,
+              time: new Date(a.occurred_at).toLocaleTimeString('en-US', {
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: true,
+              }),
+              occurredAtMs: new Date(a.occurred_at).getTime(),
+              ...(typeof d.deleted_by_name === 'string'
+                ? { deletedByName: d.deleted_by_name }
+                : {
+                    ...(a.photo_url ? { photoUrl: a.photo_url } : {}),
+                    ...(a.video_url ? { videoUrl: a.video_url } : {}),
+                  }),
+              ...(typeof d.edited_at === 'string' ? { editedAt: d.edited_at } : {}),
+              ...(typeof d.pinned_until === 'string' ? { pinnedUntil: d.pinned_until } : {}),
+            };
+          });
+          setRoomFeedItems((prev) => [
+            ...mapped,
+            ...prev.filter((item) => item.room !== roomLabel),
+          ]);
+        })
+        .catch(() => undefined);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!activeRoomId) return;
@@ -72,7 +194,8 @@ export default function TeacherPortalPage() {
         last_name: string;
         attendance_status: string;
         allergy_badges?: Array<{ label: string }>;
-        approved_pickups?: Array<{ id: string; name: string; relation: string }>;
+        approved_pickups?: Array<{ id: string; name: string; relation: string; phone?: string | null }>;
+        parents?: Array<{ id: string; name: string; relation: string; phone?: string | null }>;
       }>;
     }>(`/teacher/rooms/${activeRoomId}/roster`, { roleOverride: 'TEACHER' })
       .then((res) => {
@@ -91,70 +214,66 @@ export default function TeacherPortalPage() {
                     : 'Not Checked In',
             allergies: (s.allergy_badges ?? []).map((b) => b.label),
             approvedPickups: s.approved_pickups ?? [],
+            parents: s.parents ?? [],
           })),
         );
         setSelectedIds([]);
       })
       .catch(() => undefined);
 
-    apiFetch<{
-      activities: Array<{
-        id: string;
-        type: string;
-        occurred_at: string;
-        author_name?: string;
-        data?: Record<string, unknown>;
-        student_names?: string[];
-        photo_url?: string | null;
-        video_url?: string | null;
-      }>;
-    }>(`/activities?room_id=${activeRoomId}`, { roleOverride: 'TEACHER' })
-      .then((res) => {
-        const fetched = res.activities ?? [];
-        const mapped = fetched.map((a) => {
-          const d = a.data ?? {};
-          const isAll = d.audience_mode === 'ALL';
-          const names = a.student_names ?? [];
-          const audience = isAll
-            ? 'All Class'
-            : names.length > 0
-              ? `Tagged: ${names.join(', ')}`
-              : 'All Class';
-          const typeLabel =
-            a.type === 'PHOTO' || a.photo_url || a.video_url
-              ? 'Photo'
-              : a.type === 'NOTE'
-                ? 'Today Plan'
-                : a.type;
-          return {
-            id: a.id,
-            room: activeRoom,
-            type: typeLabel,
-            title:
-              typeof d.title === 'string' && d.title
-                ? d.title
-                : a.author_name
-                  ? `${typeLabel} · ${a.author_name}`
-                  : typeLabel,
-            notes: typeof d.notes === 'string' ? d.notes : '',
-            audience,
-            isAllClass: isAll,
-            time: new Date(a.occurred_at).toLocaleTimeString('en-US', {
-              hour: '2-digit',
-              minute: '2-digit',
-              hour12: true,
-            }),
-            ...(a.photo_url ? { photoUrl: a.photo_url } : {}),
-            ...(a.video_url ? { videoUrl: a.video_url } : {}),
-          };
-        });
-        setRoomFeedItems((prev) => [
-          ...mapped,
-          ...prev.filter((item) => item.room !== activeRoom),
-        ]);
-      })
-      .catch(() => undefined);
-  }, [activeRoomId, activeRoom]);
+    fetchRoomActivities(activeRoomId, activeRoom);
+  }, [activeRoomId, activeRoom, fetchRoomActivities]);
+
+  useEffect(() => {
+    if (!activeRoomId || typeof window === 'undefined') return;
+    const handler = (e: Event) => {
+      const evt = (e as CustomEvent<{ type?: string; payload?: { room_id?: string } }>).detail;
+      if (!evt?.type) return;
+      if (evt.type === 'feed.new') {
+        if (!evt.payload?.room_id || evt.payload.room_id === activeRoomId) {
+          fetchRoomActivities(activeRoomId, activeRoom);
+        }
+        return;
+      }
+      if (evt.type === 'status.changed' || evt.type === 'ratio.updated' || evt.type === 'allergy.updated') {
+        fetchTeacherRooms(false);
+        apiFetch<{
+          roster: Array<{
+            student_id: string;
+            first_name: string;
+            last_name: string;
+            attendance_status: string;
+            allergy_badges?: Array<{ label: string }>;
+            approved_pickups?: Array<{ id: string; name: string; relation: string; phone?: string | null }>;
+            parents?: Array<{ id: string; name: string; relation: string; phone?: string | null }>;
+          }>;
+        }>(`/teacher/rooms/${activeRoomId}/roster`, { roleOverride: 'TEACHER' })
+          .then((res) => {
+            const list = res.roster ?? [];
+            setRoster(
+              list.map((s) => ({
+                id: s.student_id,
+                name: `${s.first_name} ${s.last_name}`.trim(),
+                status:
+                  s.attendance_status === 'CHECK_IN' || s.attendance_status === 'TRANSFER_IN'
+                    ? 'Checked In'
+                    : s.attendance_status === 'CHECK_OUT'
+                      ? 'Checked Out'
+                      : s.attendance_status === 'ABSENT'
+                        ? 'Absent'
+                        : 'Not Checked In',
+                allergies: (s.allergy_badges ?? []).map((b) => b.label),
+                approvedPickups: s.approved_pickups ?? [],
+                parents: s.parents ?? [],
+              })),
+            );
+          })
+          .catch(() => undefined);
+      }
+    };
+    window.addEventListener('xorbay:realtime', handler);
+    return () => window.removeEventListener('xorbay:realtime', handler);
+  }, [activeRoomId, activeRoom, fetchRoomActivities, fetchTeacherRooms]);
 
   const [incidentModalOpen, setIncidentModalOpen] = useState(false);
   const [incidentForm, setIncidentForm] = useState({
@@ -163,7 +282,8 @@ export default function TeacherPortalPage() {
     description: '',
     action_taken: '',
   });
-  const [activityModalOpen, setActivityModalOpen] = useState(false);
+  const [planModalOpen, setPlanModalOpen] = useState(false);
+  const [planNotes, setPlanNotes] = useState('');
   const [mediaModalOpen, setMediaModalOpen] = useState(false);
   const [mediaAudience, setMediaAudience] = useState<'ALL' | 'SELECTED'>('ALL');
   const [mediaStudentSearch, setMediaStudentSearch] = useState('');
@@ -180,30 +300,122 @@ export default function TeacherPortalPage() {
   const [quickPostPhoto, setQuickPostPhoto] = useState('');
   const [quickPostVideo, setQuickPostVideo] = useState('');
   const [quickPostMediaId, setQuickPostMediaId] = useState('');
+  const [quickPostSending, setQuickPostSending] = useState(false);
+  const quickPostLockRef = useRef(false);
+  const [attendanceBusyId, setAttendanceBusyId] = useState<string | null>(null);
+  const attendanceLockRef = useRef<Set<string>>(new Set());
   const quickFileRef = useRef<HTMLInputElement>(null);
+  const roomFeedEndRef = useRef<HTMLDivElement>(null);
+  const [pinMenuItemId, setPinMenuItemId] = useState<string | null>(null);
+  const [openActionMenuId, setOpenActionMenuId] = useState<string | null>(null);
+  const [confirmDeleteItem, setConfirmDeleteItem] = useState<{ id: string; preview: string } | null>(null);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editDraftText, setEditDraftText] = useState('');
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [roomFeedItems, setRoomFeedItems] = useState<
     Array<{
       id: string;
       room: string;
       type: string;
       title: string;
+      authorName?: string;
+      isMine?: boolean;
       notes: string;
       audience: string;
       isAllClass: boolean;
       time: string;
+      occurredAtMs?: number;
       photoUrl?: string;
       videoUrl?: string;
+      pinnedUntil?: string | null;
+      deletedByName?: string | null;
+      editedAt?: string | null;
     }>
   >([]);
-  const [activityForm, setActivityForm] = useState({
-    type: 'Meal' as 'Today Plan' | 'Meal' | 'Nap' | 'Potty' | 'Photo' | 'Medicine' | 'Health',
-    notes: '',
-    allergens: '',
-    audience_mode: 'SELECTED' as 'SELECTED' | 'ALL',
-    photo_url: '',
-    video_url: '',
-    media_id: '',
-  });
+
+  useEffect(() => {
+    const timer = setInterval(() => setNowTick(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const handleEditMessage = async (itemId: string) => {
+    const trimmed = editDraftText.trim();
+    if (!trimmed) return;
+    try {
+      await apiFetch(`/activities/${itemId}`, {
+        method: 'PATCH',
+        roleOverride: 'TEACHER',
+        body: JSON.stringify({ data: { notes: trimmed } }),
+      });
+      setRoomFeedItems((prev) =>
+        prev.map((item) =>
+          item.id === itemId
+            ? { ...item, notes: trimmed, editedAt: new Date().toISOString() }
+            : item,
+        ),
+      );
+      setEditingItemId(null);
+      setEditDraftText('');
+      showBanner('ok', 'Message updated.');
+    } catch (err) {
+      showBanner('error', err instanceof Error ? err.message : '5-minute edit window expired.');
+    }
+  };
+
+  const handleDeleteMessage = async (itemId: string) => {
+    try {
+      const res = await apiFetch<{ id: string; deleted_by_name: string }>(`/activities/${itemId}`, {
+        method: 'DELETE',
+        roleOverride: 'TEACHER',
+      });
+      const deletedBy = res?.deleted_by_name || 'Teacher';
+      setRoomFeedItems((prev) =>
+        prev.map((item) =>
+          item.id === itemId
+            ? {
+                ...item,
+                notes: `Message deleted by ${deletedBy}`,
+                deletedByName: deletedBy,
+                photoUrl: undefined,
+                videoUrl: undefined,
+                pinnedUntil: null,
+              }
+            : item,
+        ),
+      );
+      showBanner('ok', `Message deleted by ${deletedBy}.`);
+    } catch (err) {
+      showBanner('error', err instanceof Error ? err.message : 'Unable to delete message.');
+    }
+  };
+
+  const handlePinMessage = async (itemId: string, durationHours: 0 | 1 | 6 | 12 | 24 | 720) => {
+    setPinMenuItemId(null);
+    try {
+      const res = await apiFetch<{ id: string; pinned_until: string | null }>(
+        `/activities/${itemId}/pin`,
+        {
+          method: 'POST',
+          roleOverride: 'TEACHER',
+          body: JSON.stringify({ duration_hours: durationHours }),
+        },
+      );
+      setRoomFeedItems((prev) =>
+        prev.map((item) =>
+          item.id === itemId ? { ...item, pinnedUntil: res.pinned_until } : item,
+        ),
+      );
+      showBanner('ok', durationHours > 0 ? 'Message pinned.' : 'Message unpinned.');
+    } catch (err) {
+      showBanner('error', err instanceof Error ? err.message : 'Unable to pin message.');
+    }
+  };
+
+  useEffect(() => {
+    if (teacherView === 'roster' && roomFeedFilter !== 'PHOTOS' && roomFeedFilter !== 'VIDEOS') {
+      roomFeedEndRef.current?.scrollIntoView?.({ behavior: 'auto', block: 'end' });
+    }
+  }, [teacherView, roomFeedFilter, activeRoom, roomFeedItems.length]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) =>
@@ -223,30 +435,6 @@ export default function TeacherPortalPage() {
     );
     setSelectedIds([]);
     showBanner('ok', `Checked in ${targets.length} children.`);
-  };
-
-  const handleLogActivity = (kind: string, allergens: string[] = []) => {
-    const targets =
-      selectedIds.length > 0
-        ? selectedIds
-        : roster.filter((r) => r.status === 'Checked In').map((r) => r.id);
-    if (kind === 'Meal' && allergens.length > 0) {
-      const conflicted = roster.find(
-        (s) =>
-          targets.includes(s.id) &&
-          s.allergies.some((a) => allergens.includes(a.toLowerCase())),
-      );
-      if (conflicted) {
-        showBanner(
-          'error',
-          `Warning: This meal contains an allergen (${conflicted.allergies.join(', ')}) for ${conflicted.name}.`,
-        );
-        return false;
-      }
-    }
-    setSelectedIds([]);
-    showBanner('ok', `Saved ${kind.toLowerCase()} for ${targets.length} children.`);
-    return true;
   };
 
   const handleSubmitIncident = async (e: React.FormEvent) => {
@@ -298,6 +486,7 @@ export default function TeacherPortalPage() {
             status: s.attendance_status === 'CHECK_IN' ? 'Checked In' : 'Not Checked In',
             allergies: s.allergy_badges.map((b) => b.label),
             approvedPickups: [],
+            parents: [],
           })),
         );
       }
@@ -308,46 +497,15 @@ export default function TeacherPortalPage() {
     }
   };
 
-  const handleSubmitActivityModal = async (e: React.FormEvent) => {
+  const handleSubmitTodayPlan = async (e: React.FormEvent) => {
     e.preventDefault();
-    const parsedAllergens = activityForm.allergens
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-    const targetStudents =
-      activityForm.audience_mode === 'ALL'
-        ? roster
-        : selectedIds.length > 0
-          ? roster.filter((r) => selectedIds.includes(r.id))
-          : roster.filter((r) => r.status === 'Checked In');
-    const targetIds = targetStudents.map((s) => s.id);
-    const ok = handleLogActivity(activityForm.type, parsedAllergens);
-    if (!ok) return;
-
-    const typeMap: Record<typeof activityForm.type, string> = {
-      'Today Plan': 'NOTE',
-      Meal: 'MEAL',
-      Nap: 'NAP',
-      Potty: 'POTTY',
-      Photo: 'PHOTO',
-      Medicine: 'MEDS',
-      Health: 'HEALTH',
-    };
-
-    const itemTitle =
-      activityForm.type === 'Photo'
-        ? activityForm.video_url
-          ? 'Classroom Video'
-          : 'Classroom Photo'
-        : activityForm.type === 'Today Plan'
-          ? "Today's Plan"
-          : `${activityForm.type} Update`;
-
+    const targetIds = roster.map((s) => s.id);
     const effectiveRoomId = activeRoomId ?? roomIdMap[activeRoom] ?? null;
     if (!effectiveRoomId || targetIds.length === 0) {
       showBanner('error', 'No students found in this classroom.');
       return;
     }
+    const notesText = planNotes.trim() || "Today's Plan shared by teacher";
 
     try {
       await apiFetch('/activities/batch', {
@@ -356,48 +514,37 @@ export default function TeacherPortalPage() {
         body: JSON.stringify({
           student_ids: targetIds,
           room_id: effectiveRoomId,
-          type: typeMap[activityForm.type],
+          type: 'NOTE',
           data: {
-            title: itemTitle,
-            notes: activityForm.notes.trim() || `${activityForm.type} logged by teacher`,
-            audience_mode: activityForm.audience_mode,
-            ...(activityForm.photo_url ? { photo_url: activityForm.photo_url } : {}),
-            ...(activityForm.video_url ? { video_url: activityForm.video_url } : {}),
-            ...(parsedAllergens.length > 0 ? { allergens: parsedAllergens } : {}),
+            title: "Today's Plan",
+            notes: notesText,
+            audience_mode: 'ALL',
           },
-          ...(activityForm.media_id ? { media_ids: [activityForm.media_id] } : {}),
           visibility: 'FAMILY',
         }),
       });
     } catch (err) {
-      showBanner('error', err instanceof Error ? err.message : 'Could not share activity.');
+      showBanner('error', err instanceof Error ? err.message : "Could not share today's plan.");
       return;
     }
-
-    const audienceText =
-      activityForm.audience_mode === 'ALL'
-        ? 'All Class'
-        : targetStudents.map((s) => s.name).join(', ') || 'checked-in students';
 
     setRoomFeedItems((prev) => [
       {
         id: `rf-${Date.now()}`,
         room: activeRoom,
-        type: activityForm.type,
-        title: itemTitle,
-        notes: activityForm.notes.trim() || `${activityForm.type} shared by teacher`,
-        audience: activityForm.audience_mode === 'ALL' ? 'All Class' : `Tagged: ${audienceText}`,
-        isAllClass: activityForm.audience_mode === 'ALL',
+        type: 'Today Plan',
+        title: "Today's Plan",
+        notes: notesText,
+        audience: 'All Class',
+        isAllClass: true,
         time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
-        ...(activityForm.photo_url ? { photoUrl: activityForm.photo_url } : {}),
-        ...(activityForm.video_url ? { videoUrl: activityForm.video_url } : {}),
       },
       ...prev,
     ]);
 
-    showBanner('ok', `Shared ${activityForm.type.toLowerCase()} for ${audienceText}.`);
-    setActivityModalOpen(false);
-    setActivityForm({ type: 'Meal', notes: '', allergens: '', audience_mode: 'SELECTED', photo_url: '', video_url: '', media_id: '' });
+    showBanner('ok', "Shared today's plan for All Class.");
+    setPlanModalOpen(false);
+    setPlanNotes('');
   };
 
   const checkedInCount = roster.filter((s) => s.status === 'Checked In').length;
@@ -406,9 +553,15 @@ export default function TeacherPortalPage() {
 
   const studioActions: StudioAction[] = [
     { id: 'checkin', label: 'Check In', icon: 'how_to_reg', onClick: handleBulkCheckIn },
-    { id: 'batch', label: 'Log Activity', icon: 'edit_note', onClick: () => setActivityModalOpen(true) },
-    { id: 'meal', label: 'Log Meal', icon: 'restaurant', onClick: () => handleLogActivity('Meal') },
-    { id: 'nap', label: 'Log Nap', icon: 'bedtime', onClick: () => handleLogActivity('Nap') },
+    {
+      id: 'students',
+      label: 'Students',
+      icon: 'groups',
+      onClick: () => {
+        setTeacherView('roster');
+        setStudentDropdownOpen(true);
+      },
+    },
     {
       id: 'photo',
       label: 'Add Photo',
@@ -544,6 +697,21 @@ export default function TeacherPortalPage() {
             ))}
             <button
               type="button"
+              onClick={() => setTeacherView('classes')}
+              className={`mt-2 flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-left text-sm transition ${
+                teacherView === 'classes'
+                  ? 'bg-gemini-pill text-gemini-pillText font-medium'
+                  : 'hover:bg-gemini-hover'
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <Icon name="school" size={18} />
+                <span>Classes</span>
+              </span>
+              <Icon name="chevron_right" size={18} />
+            </button>
+            <button
+              type="button"
               onClick={() => setTeacherView('media')}
               className={`mt-2 flex w-full items-center justify-between rounded-2xl px-3.5 py-2.5 text-left text-sm transition ${
                 teacherView === 'media'
@@ -579,17 +747,15 @@ export default function TeacherPortalPage() {
       {banner && (
         <div
           role={banner.type === 'error' ? 'alert' : 'status'}
-          className={`mb-4 flex items-center justify-between rounded-2xl px-4 py-3 text-sm font-medium ${
-            banner.type === 'error'
-              ? 'bg-allergy text-white'
-              : 'bg-gemini-pill text-gemini-pillText'
+          className={`fixed left-1/2 top-4 z-50 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center justify-between gap-3 rounded-2xl px-4 py-3 text-sm font-medium text-white shadow-xl ${
+            banner.type === 'error' ? 'bg-red-600' : 'bg-emerald-600'
           }`}
         >
           <span className="flex items-center gap-2">
             <Icon name={banner.type === 'error' ? 'warning' : 'check_circle'} size={18} filled />
             <span>{banner.text}</span>
           </span>
-          <button type="button" onClick={() => setBanner(null)}>
+          <button type="button" onClick={() => setBanner(null)} aria-label="Dismiss notification">
             <Icon name="close" size={16} />
           </button>
         </div>
@@ -606,14 +772,6 @@ export default function TeacherPortalPage() {
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => setTeacherView('roster')}
-                className="bg-gemini-pill inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:opacity-95"
-              >
-                <Icon name="meeting_room" size={16} />
-                <span>Open Classroom</span>
-              </button>
-              <button
-                type="button"
                 onClick={() => setTeacherView('chats')}
                 className="inline-flex items-center gap-2 rounded-full border border-gemini-border bg-gemini-elevated px-4 py-2.5 text-xs font-semibold text-gemini-text transition hover:bg-gemini-hover"
               >
@@ -624,11 +782,7 @@ export default function TeacherPortalPage() {
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <button
-              type="button"
-              onClick={() => setTeacherView('roster')}
-              className="stat-card-gradient-green flex items-center justify-between rounded-3xl border border-gemini-border p-5 text-left transition hover:border-gemini-primary"
-            >
+            <div className="stat-card-gradient-green flex items-center justify-between rounded-3xl border border-gemini-border p-5 text-left">
               <div>
                 <div className="text-xs font-semibold text-gemini-muted">Checked In</div>
                 <div className="mt-1.5 font-mono text-3xl font-bold text-gemini-text">
@@ -638,13 +792,9 @@ export default function TeacherPortalPage() {
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
                 <Icon name="how_to_reg" size={22} />
               </div>
-            </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => setTeacherView('roster')}
-              className="stat-card-gradient-purple flex items-center justify-between rounded-3xl border border-gemini-border p-5 text-left transition hover:border-gemini-primary"
-            >
+            <div className="stat-card-gradient-purple flex items-center justify-between rounded-3xl border border-gemini-border p-5 text-left">
               <div>
                 <div className="text-xs font-semibold text-gemini-muted">My Rooms</div>
                 <div className="mt-1.5 font-mono text-3xl font-bold text-gemini-text">
@@ -654,13 +804,9 @@ export default function TeacherPortalPage() {
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-purple-500/15 text-purple-600 dark:text-purple-300">
                 <Icon name="meeting_room" size={22} />
               </div>
-            </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => setTeacherView('roster')}
-              className="stat-card-gradient-amber flex items-center justify-between rounded-3xl border border-gemini-border p-5 text-left transition hover:border-gemini-primary"
-            >
+            <div className="stat-card-gradient-amber flex items-center justify-between rounded-3xl border border-gemini-border p-5 text-left">
               <div>
                 <div className="text-xs font-semibold text-gemini-muted">Allergy Alerts</div>
                 <div className="mt-1.5 font-mono text-3xl font-bold text-gemini-text">
@@ -670,12 +816,70 @@ export default function TeacherPortalPage() {
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-300">
                 <Icon name="warning" size={22} />
               </div>
-            </button>
+            </div>
           </div>
 
           <div className="rounded-3xl border border-gemini-border bg-gemini-elevated p-5">
             <h2 className="mb-3 text-sm font-bold text-gemini-text">My Classrooms</h2>
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {rooms.map((rm) => {
+                const baseStats = roomStatsMap[rm] ?? { total: 0, checkedIn: 0, checkedOut: 0, allergies: 0 };
+                const stats =
+                  rm === activeRoom && roster.length > 0
+                    ? {
+                        total: roster.length,
+                        checkedIn: roster.filter((s) => s.status === 'Checked In').length,
+                        checkedOut: roster.filter((s) => s.status === 'Checked Out').length,
+                        allergies: roster.filter((s) => s.allergies.length > 0).length,
+                      }
+                    : baseStats;
+                return (
+                  <button
+                    key={rm}
+                    type="button"
+                    onClick={() => {
+                      setActiveRoom(rm);
+                      setActiveRoomId(roomIdMap[rm] ?? null);
+                      setTeacherView('roster');
+                    }}
+                    className="flex flex-col gap-3 rounded-2xl border border-gemini-border bg-gemini-surface p-4 text-left transition hover:border-gemini-primary hover:bg-gemini-hover"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-gemini-text">{rm}</span>
+                      <Icon name="chevron_right" size={18} className="shrink-0 text-gemini-muted" />
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 text-[11px] font-medium">
+                      <span className="rounded-xl bg-emerald-500/10 px-2.5 py-1 text-emerald-700 dark:text-emerald-300">
+                        Checked In: <span className="font-mono font-bold">{stats.checkedIn}/{stats.total}</span>
+                      </span>
+                      <span className="rounded-xl bg-slate-500/10 px-2.5 py-1 text-slate-700 dark:text-slate-300">
+                        Checked Out: <span className="font-mono font-bold">{stats.checkedOut}</span>
+                      </span>
+                      <span className="rounded-xl bg-amber-500/10 px-2.5 py-1 text-amber-700 dark:text-amber-300">
+                        Allergies: <span className="font-mono font-bold">{stats.allergies}</span>
+                      </span>
+                      <span className="rounded-xl bg-purple-500/10 px-2.5 py-1 text-purple-700 dark:text-purple-300">
+                        Students: <span className="font-mono font-bold">{stats.total}</span>
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : teacherView === 'classes' ? (
+        <div className="space-y-5">
+          <div className="hero-banner-gradient flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-gemini-border/60 p-6">
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-800 dark:text-white">
+                Classes &amp; Student Directory
+              </h1>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                Select a class to view class details, student roster, and call parents directly.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
               {rooms.map((rm) => (
                 <button
                   key={rm}
@@ -683,16 +887,122 @@ export default function TeacherPortalPage() {
                   onClick={() => {
                     setActiveRoom(rm);
                     setActiveRoomId(roomIdMap[rm] ?? null);
-                    setTeacherView('roster');
                   }}
-                  className="flex items-center justify-between rounded-2xl border border-gemini-border bg-gemini-surface p-4 text-left text-sm font-semibold transition hover:border-gemini-primary hover:bg-gemini-hover"
+                  className={`rounded-full px-4 py-2 text-xs font-semibold transition ${
+                    activeRoom === rm
+                      ? 'bg-gemini-pill text-white shadow-sm'
+                      : 'border border-gemini-border bg-gemini-elevated text-gemini-text hover:bg-gemini-hover'
+                  }`}
                 >
-                  <span>{rm}</span>
-                  <Icon name="chevron_right" size={18} className="text-gemini-muted" />
+                  {rm}
                 </button>
               ))}
             </div>
           </div>
+
+          {(() => {
+            const meta = roomMetaMap[activeRoom];
+            const classCheckedIn = roster.filter((s) => s.status === 'Checked In').length;
+            const classCheckedOut = roster.filter((s) => s.status === 'Checked Out').length;
+            const classAllergies = roster.filter((s) => s.allergies.length > 0).length;
+            const visibleStudents = roster.filter((s) =>
+              s.name.toLowerCase().includes(search.toLowerCase()),
+            );
+            return (
+              <>
+                <div className="rounded-3xl border border-gemini-border bg-gemini-elevated p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gemini-border pb-4">
+                    <div>
+                      <h2 className="text-lg font-bold text-gemini-text">{activeRoom || 'Select a Class'}</h2>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-gemini-muted">
+                        {meta?.ageBand && <span>Age Band: {meta.ageBand}</span>}
+                        {meta?.classCode && (
+                          <span className="rounded-full bg-purple-500/10 px-2.5 py-0.5 font-mono font-semibold text-purple-700 dark:text-purple-300">
+                            Code: {meta.classCode}
+                          </span>
+                        )}
+                        {meta?.maxRatio && <span>Max Ratio: 1:{meta.maxRatio}</span>}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTeacherView('roster')}
+                      className="rounded-full border border-gemini-border bg-gemini-surface px-4 py-2 text-xs font-semibold text-gemini-text hover:bg-gemini-hover"
+                    >
+                      Open Classroom Feed
+                    </button>
+                  </div>
+
+                  <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="rounded-2xl bg-emerald-500/10 p-3">
+                      <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">Checked In</div>
+                      <div className="mt-1 font-mono text-xl font-bold text-gemini-text">
+                        {classCheckedIn} / {roster.length}
+                      </div>
+                    </div>
+                    <div className="rounded-2xl bg-slate-500/10 p-3">
+                      <div className="text-[11px] font-medium text-slate-700 dark:text-slate-300">Checked Out</div>
+                      <div className="mt-1 font-mono text-xl font-bold text-gemini-text">
+                        {classCheckedOut}
+                      </div>
+                    </div>
+                    <div className="rounded-2xl bg-amber-500/10 p-3">
+                      <div className="text-[11px] font-medium text-amber-700 dark:text-amber-300">Allergies</div>
+                      <div className="mt-1 font-mono text-xl font-bold text-gemini-text">
+                        {classAllergies}
+                      </div>
+                    </div>
+                    <div className="rounded-2xl bg-purple-500/10 p-3">
+                      <div className="text-[11px] font-medium text-purple-700 dark:text-purple-300">Total Students</div>
+                      <div className="mt-1 font-mono text-xl font-bold text-gemini-text">
+                        {roster.length}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-3xl border border-gemini-border bg-gemini-elevated p-5">
+                  <div className="mb-3 flex items-center justify-between">
+                    <h3 className="text-sm font-bold text-gemini-text">
+                      Students in {activeRoom} ({visibleStudents.length})
+                    </h3>
+                    <span className="text-xs text-gemini-muted">Click a student to view parent &amp; call</span>
+                  </div>
+                  {visibleStudents.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-gemini-border p-8 text-center text-xs text-gemini-muted">
+                      No students found in this class.
+                    </div>
+                  ) : (
+                    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                      {visibleStudents.map((student) => (
+                        <button
+                          key={student.id}
+                          type="button"
+                          onClick={() => setContactStudent(student)}
+                          className="flex items-center justify-between gap-3 rounded-2xl border border-gemini-border bg-gemini-surface p-3.5 text-left transition hover:border-gemini-primary hover:bg-gemini-hover"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-sm font-semibold text-gemini-text">
+                                {student.name}
+                              </span>
+                              <AllergyBadge allergens={student.allergies} />
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-gemini-muted">
+                              {student.status}
+                            </div>
+                          </div>
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
+                            <Icon name="call" size={16} />
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            );
+          })()}
         </div>
       ) : teacherView === 'media' ? (
         <MediaMasonryGallery
@@ -731,8 +1041,19 @@ export default function TeacherPortalPage() {
         <div className="relative flex flex-wrap items-center justify-between gap-3 border-b border-gemini-border bg-gemini-elevated px-5 py-3.5">
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="google-sans-flex text-xl font-bold text-gemini-text">{activeRoom}</h1>
+          </div>
 
-            {/* Clickable Student List Bar */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPlanModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-gemini-pill px-4 py-2 text-xs font-semibold text-white"
+            >
+              <Icon name="event_note" size={16} />
+              <span>Today&apos;s Plan</span>
+            </button>
+
+            {/* Clickable Student List Bar (replaces Log Activity) */}
             <div className="relative">
               <button
                 type="button"
@@ -750,7 +1071,7 @@ export default function TeacherPortalPage() {
                     className="fixed inset-0 z-20"
                     onClick={() => setStudentDropdownOpen(false)}
                   />
-                  <div className="absolute left-0 z-30 mt-2 w-80 rounded-3xl border border-gemini-border bg-gemini-elevated p-3 shadow-xl sm:w-96">
+                  <div className="absolute right-0 z-30 mt-2 w-80 rounded-3xl border border-gemini-border bg-gemini-elevated p-3 shadow-xl sm:w-96">
                     <div className="mb-2 flex items-center justify-between border-b border-gemini-border pb-2">
                       <span className="text-xs font-bold text-gemini-text">
                         Students ({roster.length})
@@ -788,8 +1109,11 @@ export default function TeacherPortalPage() {
                               ) : (
                                 <button
                                   type="button"
+                                  disabled={attendanceBusyId === student.id}
                                   onClick={async () => {
-                                    if (!activeRoomId) return;
+                                    if (!activeRoomId || attendanceLockRef.current.has(student.id)) return;
+                                    attendanceLockRef.current.add(student.id);
+                                    setAttendanceBusyId(student.id);
                                     try {
                                       await apiFetch('/attendance/check-in', {
                                         method: 'POST',
@@ -805,11 +1129,14 @@ export default function TeacherPortalPage() {
                                       showBanner('ok', `${student.name} checked in.`);
                                     } catch (err) {
                                       showBanner('error', err instanceof Error ? err.message : 'Check-in failed.');
+                                    } finally {
+                                      attendanceLockRef.current.delete(student.id);
+                                      setAttendanceBusyId(null);
                                     }
                                   }}
-                                  className="shrink-0 rounded-full bg-gemini-pill px-2.5 py-1 text-[11px] font-medium text-gemini-pillText"
+                                  className="shrink-0 rounded-full bg-gemini-pill px-2.5 py-1 text-[11px] font-medium text-gemini-pillText disabled:opacity-50"
                                 >
-                                  Check In
+                                  {attendanceBusyId === student.id ? '...' : 'Check In'}
                                 </button>
                               )}
                             </div>
@@ -820,56 +1147,67 @@ export default function TeacherPortalPage() {
               )}
             </div>
           </div>
-
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setActivityForm((prev) => ({ ...prev, type: 'Today Plan', audience_mode: 'ALL' }));
-                setActivityModalOpen(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-full bg-gemini-pill px-4 py-2 text-xs font-semibold text-white"
-            >
-              <Icon name="event_note" size={16} />
-              <span>Today&apos;s Plan</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActivityModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-gemini-border bg-gemini-surfaceAlt px-4 py-2 text-xs font-semibold hover:bg-gemini-hover"
-            >
-              <Icon name="edit_note" size={16} />
-              <span>Log Activity</span>
-            </button>
-          </div>
         </div>
 
-        {/* Scrollable Daily Activity Timeline (same look as Parent Daily Feed, without Check-In/Out) */}
-        <div className="flex-1 space-y-4 overflow-y-auto p-5">
-          <div className="flex flex-wrap items-center gap-2">
-            {(
-              [
-                { id: 'ALL', label: 'All Updates', icon: 'timeline' },
-                { id: 'ACTIVITIES', label: 'Activities', icon: 'stars' },
-                { id: 'PHOTOS', label: 'Photos', icon: 'photo_camera' },
-                { id: 'VIDEOS', label: 'Videos', icon: 'videocam' },
-              ] as const
-            ).map((pill) => (
+        {/* Fixed Filter Pill Bar */}
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-gemini-border bg-gemini-elevated px-5 py-2.5">
+          {(
+            [
+              { id: 'ALL', label: 'All Updates', icon: 'timeline' },
+              { id: 'PHOTOS', label: 'Photos', icon: 'photo_camera' },
+              { id: 'VIDEOS', label: 'Videos', icon: 'videocam' },
+            ] as const
+          ).map((pill) => (
+            <button
+              key={pill.id}
+              type="button"
+              onClick={() => setRoomFeedFilter(pill.id)}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                roomFeedFilter === pill.id
+                  ? 'bg-gemini-pill text-white shadow-sm'
+                  : 'border border-gemini-border bg-gemini-surface text-gemini-muted hover:bg-gemini-hover hover:text-gemini-text'
+              }`}
+            >
+              <Icon name={pill.icon} size={15} />
+              <span>{pill.label}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Pinned Message Banner (WhatsApp-style) */}
+        {roomFeedFilter === 'ALL' && (() => {
+          const nowMs = Date.now();
+          const pinnedItem = roomFeedItems.find(
+            (i) =>
+              i.room === activeRoom &&
+              i.pinnedUntil &&
+              new Date(i.pinnedUntil).getTime() > nowMs,
+          );
+          if (!pinnedItem) return null;
+          return (
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-gemini-border bg-gemini-surfaceAlt px-5 py-2 text-xs">
+              <div className="flex min-w-0 items-center gap-2">
+                <Icon name="keep" size={16} className="shrink-0 text-gemini-primary" />
+                <div className="min-w-0">
+                  <span className="font-semibold text-gemini-text">Pinned: </span>
+                  <span className="truncate text-gemini-muted">
+                    {pinnedItem.notes || pinnedItem.title}
+                  </span>
+                </div>
+              </div>
               <button
-                key={pill.id}
                 type="button"
-                onClick={() => setRoomFeedFilter(pill.id)}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
-                  roomFeedFilter === pill.id
-                    ? 'bg-gemini-pill text-white shadow-sm'
-                    : 'border border-gemini-border bg-gemini-surface text-gemini-muted hover:bg-gemini-hover hover:text-gemini-text'
-                }`}
+                onClick={() => void handlePinMessage(pinnedItem.id, 0)}
+                className="shrink-0 rounded-full border border-gemini-border bg-gemini-surface px-2.5 py-0.5 text-[11px] font-medium text-gemini-muted hover:text-gemini-text"
               >
-                <Icon name={pill.icon} size={15} />
-                <span>{pill.label}</span>
+                Unpin
               </button>
-            ))}
-          </div>
+            </div>
+          );
+        })()}
+
+        {/* Scrollable Daily Activity Chat Feed */}
+        <div className="flex-1 space-y-4 overflow-y-auto p-5">
 
           {roomFeedFilter === 'PHOTOS' || roomFeedFilter === 'VIDEOS' ? (
             <MediaMasonryGallery
@@ -890,81 +1228,189 @@ export default function TeacherPortalPage() {
               searchQuery={search}
             />
           ) : (
-          <div className="relative space-y-4 border-l-2 border-dashed border-gemini-border pl-6">
-            <div className="relative -ml-6 pb-1 pt-1">
-              <span className="inline-flex items-center rounded-full border border-gemini-border bg-gemini-surface px-3.5 py-1 font-mono text-[11px] font-semibold text-gemini-muted">
+          <div className="space-y-2.5">
+            <div className="flex justify-center py-1">
+              <span className="rounded-full border border-gemini-border bg-gemini-surface px-3 py-0.5 font-mono text-[11px] font-medium text-gemini-muted">
                 Today
               </span>
             </div>
 
-            {roomFeedItems
+            {[...roomFeedItems]
               .filter((item) => item.room === activeRoom)
               .filter((item) =>
                 roomFeedFilter === 'ACTIVITIES'
                   ? !(item.photoUrl || item.videoUrl || item.type === 'Photo')
                   : true,
               )
+              .reverse()
               .map((item) => {
-                const iconName =
-                  item.photoUrl || item.videoUrl || item.type === 'Photo'
-                    ? 'photo_camera'
-                    : item.type === 'Meal'
-                      ? 'restaurant'
-                      : item.type === 'Nap'
-                        ? 'bedtime'
-                        : 'stars';
-                const iconBg =
-                  item.photoUrl || item.videoUrl || item.type === 'Photo'
-                    ? 'bg-purple-500/15 text-purple-600 dark:text-purple-300'
-                    : 'bg-amber-500/15 text-amber-600 dark:text-amber-300';
+                const isPinned =
+                  Boolean(item.pinnedUntil) &&
+                  new Date(item.pinnedUntil!).getTime() > nowTick;
+                const canEdit =
+                  item.isMine !== false &&
+                  !item.deletedByName &&
+                  Boolean(item.occurredAtMs) &&
+                  nowTick - (item.occurredAtMs ?? 0) <= 5 * 60 * 1000;
+                const isMine = item.isMine !== false;
                 return (
-                <div key={item.id} className="relative">
-                  <span className="absolute -left-[31px] top-4 flex h-4 w-4 items-center justify-center rounded-full border-2 border-gemini-bg bg-gemini-primary" />
-                  <div className="rounded-3xl border border-gemini-border bg-gemini-elevated p-4 shadow-sm transition hover:border-gemini-primary/60">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-3">
-                        <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl ${iconBg}`}>
-                          <Icon name={iconName} size={20} />
-                        </span>
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-bold text-gemini-text">{item.title}</span>
-                            <span
-                              className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
-                                item.isAllClass
-                                  ? 'bg-purple-500/15 text-purple-700 dark:text-purple-300'
-                                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                              }`}
-                            >
-                              {item.audience}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-gemini-muted">
-                            Shared by <span className="font-medium text-gemini-text">Class Teacher</span>
-                          </div>
-                        </div>
+                <div key={item.id} className={`relative flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
+                  <div className={`max-w-[88%] rounded-2xl border border-gemini-border bg-gemini-elevated px-3.5 py-2.5 shadow-sm sm:max-w-[75%] ${isMine ? 'rounded-tr-sm' : 'rounded-tl-sm'}`}>
+                    {item.deletedByName ? (
+                      <div className="flex items-center gap-1.5 text-xs italic text-gemini-muted">
+                        <Icon name="block" size={14} />
+                        <span>Message deleted by {item.deletedByName}</span>
                       </div>
-                      <span className="font-mono text-[11px] font-semibold text-gemini-text">{item.time}</span>
+                    ) : (
+                    <>
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-gemini-primary">
+                          {item.authorName || item.title}
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.2 text-[10px] font-medium ${
+                            item.isAllClass
+                              ? 'bg-purple-500/15 text-purple-700 dark:text-purple-300'
+                              : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {item.audience}
+                        </span>
+                      </div>
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenActionMenuId((prev) => (prev === item.id ? null : item.id));
+                            setPinMenuItemId(null);
+                          }}
+                          aria-label="Message options"
+                          className="flex h-6 w-6 items-center justify-center rounded-full text-gemini-muted transition hover:bg-gemini-hover hover:text-gemini-text"
+                        >
+                          <Icon name="more_vert" size={16} />
+                        </button>
+                        {openActionMenuId === item.id && (
+                          <>
+                            <div
+                              className="fixed inset-0 z-20"
+                              onClick={() => setOpenActionMenuId(null)}
+                            />
+                            <div className="absolute right-0 top-7 z-30 w-36 rounded-2xl border border-gemini-border bg-gemini-elevated p-1.5 text-xs shadow-lg">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenActionMenuId(null);
+                                setPinMenuItemId((prev) => (prev === item.id ? null : item.id));
+                              }}
+                              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-gemini-text hover:bg-gemini-hover"
+                            >
+                              <Icon name="keep" size={14} className={isPinned ? 'text-gemini-primary' : ''} />
+                              <span>{isPinned ? 'Pinned' : 'Pin'}</span>
+                            </button>
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenActionMenuId(null);
+                                  setEditingItemId(item.id);
+                                  setEditDraftText(item.notes || '');
+                                }}
+                                className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-gemini-text hover:bg-gemini-hover"
+                              >
+                                <Icon name="edit" size={14} />
+                                <span>Edit</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenActionMenuId(null);
+                                setConfirmDeleteItem({
+                                  id: item.id,
+                                  preview: item.notes || item.title,
+                                });
+                              }}
+                              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-red-600 hover:bg-red-500/10 dark:text-red-400"
+                            >
+                              <Icon name="delete" size={14} />
+                              <span>Delete</span>
+                            </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
                     </div>
-                    {item.notes && <p className="mt-2.5 text-sm leading-relaxed text-gemini-muted">{item.notes}</p>}
+                    {pinMenuItemId === item.id && (
+                      <>
+                        <div
+                          className="fixed inset-0 z-20"
+                          onClick={() => setPinMenuItemId(null)}
+                        />
+                        <div className="relative z-30 mb-2 flex flex-wrap items-center gap-1 rounded-2xl border border-gemini-border bg-gemini-surface p-1.5 text-[11px]">
+                        <span className="px-1.5 font-medium text-gemini-muted">Pin for:</span>
+                        {(
+                          [
+                            { hours: 1, label: '1 hour' },
+                            { hours: 6, label: '6 hours' },
+                            { hours: 12, label: '12 hours' },
+                            { hours: 24, label: '1 day' },
+                            { hours: 720, label: '30 days' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.hours}
+                            type="button"
+                            onClick={() => void handlePinMessage(item.id, opt.hours)}
+                            className="rounded-full bg-gemini-elevated px-2.5 py-1 font-medium text-gemini-text hover:bg-gemini-pill hover:text-white"
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                        {isPinned && (
+                          <button
+                            type="button"
+                            onClick={() => void handlePinMessage(item.id, 0)}
+                            className="rounded-full bg-red-500/15 px-2.5 py-1 font-medium text-red-600 dark:text-red-300"
+                          >
+                            Unpin
+                          </button>
+                        )}
+                        </div>
+                      </>
+                    )}
+                    {item.notes && <p className="text-sm leading-snug text-gemini-text">{item.notes}</p>}
                     {item.photoUrl && (
                       <button
                         type="button"
                         onClick={() => setLightboxPhoto(item.photoUrl!)}
-                        className="mt-2.5 inline-block max-w-[260px] overflow-hidden rounded-2xl border border-gemini-border bg-gemini-surfaceAlt text-left transition hover:opacity-95"
+                        className="mt-2 inline-block max-w-[240px] overflow-hidden rounded-xl border border-gemini-border bg-gemini-surfaceAlt text-left transition hover:opacity-95"
                       >
-                        <img loading="lazy" src={item.photoUrl} alt={item.title} className="max-h-60 w-auto object-contain" />
+                        <img loading="lazy" src={item.photoUrl} alt={item.title} className="max-h-56 w-auto object-contain" />
                       </button>
                     )}
                     {item.videoUrl && (
-                      <div className="mt-2.5 inline-block max-w-[280px] overflow-hidden rounded-2xl border border-gemini-border bg-gemini-surfaceAlt">
-                        <video src={item.videoUrl} controls className="max-h-60 w-full" />
+                      <div className="mt-2 inline-block max-w-[260px] overflow-hidden rounded-xl border border-gemini-border bg-gemini-surfaceAlt">
+                        <video src={item.videoUrl} controls className="max-h-56 w-full" />
                       </div>
                     )}
+                    </>
+                    )}
+                    <div className="mt-1 flex items-center justify-end gap-1 font-mono text-[10px] text-gemini-muted">
+                      {item.editedAt && !item.deletedByName && (
+                        <span className="italic">edited</span>
+                      )}
+                      {isPinned && !item.deletedByName && (
+                        <Icon name="keep" size={11} className="text-gemini-primary" />
+                      )}
+                      <span>{item.time}</span>
+                      <Icon name="done_all" size={13} className="text-gemini-primary" />
+                    </div>
                   </div>
                 </div>
                 );
               })}
+            <div ref={roomFeedEndRef} />
           </div>
           )}
         </div>
@@ -1000,6 +1446,7 @@ export default function TeacherPortalPage() {
         <form
           onSubmit={async (e) => {
             e.preventDefault();
+            if (quickPostLockRef.current || quickPostSending) return;
             const text = quickPostText.trim();
             if (!text && !quickPostPhoto && !quickPostVideo) return;
             const isAll = selectedIds.length === 0;
@@ -1020,8 +1467,11 @@ export default function TeacherPortalPage() {
               return;
             }
 
+            quickPostLockRef.current = true;
+            setQuickPostSending(true);
+            let createdId = `rf-${Date.now()}`;
             try {
-              await apiFetch('/activities/batch', {
+              const batchRes = await apiFetch<{ activities?: Array<{ id: string }> }>('/activities/batch', {
                 method: 'POST',
                 roleOverride: 'TEACHER',
                 body: JSON.stringify({
@@ -1039,35 +1489,41 @@ export default function TeacherPortalPage() {
                   visibility: 'FAMILY',
                 }),
               });
+              if (batchRes?.activities?.[0]?.id) {
+                createdId = batchRes.activities[0].id;
+              }
+
+              const audienceLabel = isAll
+                ? 'All Class'
+                : `Tagged: ${targetStudents.map((s) => s.name).join(', ')}`;
+
+              setRoomFeedItems((prev) => [
+                {
+                  id: createdId,
+                  room: activeRoom,
+                  type: hasMedia ? 'Photo' : 'Today Plan',
+                  title: itemTitle,
+                  notes: text,
+                  audience: audienceLabel,
+                  isAllClass: isAll,
+                  time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
+                  occurredAtMs: Date.now(),
+                  ...(quickPostPhoto ? { photoUrl: quickPostPhoto } : {}),
+                  ...(quickPostVideo ? { videoUrl: quickPostVideo } : {}),
+                },
+                ...prev,
+              ]);
+              setQuickPostText('');
+              setQuickPostPhoto('');
+              setQuickPostVideo('');
+              setQuickPostMediaId('');
+              showBanner('ok', `Shared to ${audienceLabel}.`);
             } catch (err) {
               showBanner('error', err instanceof Error ? err.message : 'Could not share update.');
-              return;
+            } finally {
+              quickPostLockRef.current = false;
+              setQuickPostSending(false);
             }
-
-            const audienceLabel = isAll
-              ? 'All Class'
-              : `Tagged: ${targetStudents.map((s) => s.name).join(', ')}`;
-
-            setRoomFeedItems((prev) => [
-              {
-                id: `rf-${Date.now()}`,
-                room: activeRoom,
-                type: hasMedia ? 'Photo' : 'Today Plan',
-                title: itemTitle,
-                notes: text,
-                audience: audienceLabel,
-                isAllClass: isAll,
-                time: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
-                ...(quickPostPhoto ? { photoUrl: quickPostPhoto } : {}),
-                ...(quickPostVideo ? { videoUrl: quickPostVideo } : {}),
-              },
-              ...prev,
-            ]);
-            setQuickPostText('');
-            setQuickPostPhoto('');
-            setQuickPostVideo('');
-            setQuickPostMediaId('');
-            showBanner('ok', `Shared to ${audienceLabel}.`);
           }}
           className="flex items-center gap-2 border-t border-gemini-border bg-gemini-elevated px-4 py-3"
         >
@@ -1121,7 +1577,7 @@ export default function TeacherPortalPage() {
           />
           <button
             type="submit"
-            disabled={!quickPostText.trim() && !quickPostPhoto && !quickPostVideo}
+            disabled={quickPostSending || (!quickPostText.trim() && !quickPostPhoto && !quickPostVideo)}
             aria-label="Send"
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gemini-pill text-white transition hover:opacity-90 disabled:opacity-50"
           >
@@ -1152,8 +1608,11 @@ export default function TeacherPortalPage() {
                 <button
                   key={pk.id}
                   type="button"
+                  disabled={attendanceBusyId === checkoutStudent.id}
                   onClick={async () => {
-                    if (!activeRoomId) return;
+                    if (!activeRoomId || attendanceLockRef.current.has(checkoutStudent.id)) return;
+                    attendanceLockRef.current.add(checkoutStudent.id);
+                    setAttendanceBusyId(checkoutStudent.id);
                     try {
                       await apiFetch('/attendance/check-out', {
                         method: 'POST',
@@ -1173,9 +1632,12 @@ export default function TeacherPortalPage() {
                       setCheckoutStudent(null);
                     } catch (err) {
                       showBanner('error', err instanceof Error ? err.message : 'Check-out failed.');
+                    } finally {
+                      attendanceLockRef.current.delete(checkoutStudent.id);
+                      setAttendanceBusyId(null);
                     }
                   }}
-                  className="flex min-h-[48px] w-full items-center justify-between rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-left hover:bg-gemini-hover"
+                  className="flex min-h-[48px] w-full items-center justify-between rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-left hover:bg-gemini-hover disabled:opacity-50"
                 >
                   <div>
                     <div className="text-sm font-medium">{pk.name}</div>
@@ -1434,131 +1896,55 @@ export default function TeacherPortalPage() {
         </div>
       )}
 
-      {/* Modal: Log Activity */}
-      {activityModalOpen && (
+      {/* Modal: Today's Plan */}
+      {planModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <form onSubmit={handleSubmitActivityModal} className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-4xl bg-gemini-elevated p-6 shadow-xl">
+          <form
+            onSubmit={handleSubmitTodayPlan}
+            className="w-full max-w-md space-y-4 rounded-4xl bg-gemini-elevated p-6 shadow-xl"
+          >
             <div className="flex items-center justify-between">
-              <h3 className="text-lg font-medium">Log Activity</h3>
-              <button type="button" onClick={() => setActivityModalOpen(false)} className="flex h-9 w-9 items-center justify-center rounded-full bg-gemini-surface">
+              <h3 className="text-lg font-medium">Share Today&apos;s Plan</h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setPlanModalOpen(false);
+                  setPlanNotes('');
+                }}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-gemini-surface"
+              >
                 <Icon name="close" size={18} />
               </button>
             </div>
-            <div className="mt-4 space-y-3">
-              <select
-                value={activityForm.type}
-                onChange={(e) => setActivityForm({ ...activityForm, type: e.target.value as typeof activityForm.type })}
-                className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
-              >
-                <option value="Today Plan">Today&apos;s Plan</option>
-                <option value="Photo">Photo</option>
-                <option value="Meal">Meal</option>
-                <option value="Nap">Nap</option>
-                <option value="Potty">Potty</option>
-                <option value="Medicine">Medicine</option>
-                <option value="Health">Health</option>
-              </select>
-
-              {/* Share target: Ticked Student(s) vs All Students */}
-              <div className="rounded-2xl border border-gemini-border bg-gemini-surfaceAlt p-3">
-                <div className="mb-2 text-xs font-medium text-gemini-muted">Share With</div>
-                <div className="grid grid-cols-2 gap-1.5 rounded-full bg-gemini-surface p-1">
-                  <button
-                    type="button"
-                    onClick={() => setActivityForm({ ...activityForm, audience_mode: 'SELECTED' })}
-                    className={`rounded-full py-1.5 text-xs font-semibold transition ${
-                      activityForm.audience_mode === 'SELECTED'
-                        ? 'bg-gemini-pill text-gemini-pillText'
-                        : 'text-gemini-muted hover:text-gemini-text'
-                    }`}
-                  >
-                    Ticked ({selectedIds.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActivityForm({ ...activityForm, audience_mode: 'ALL' })}
-                    className={`rounded-full py-1.5 text-xs font-semibold transition ${
-                      activityForm.audience_mode === 'ALL'
-                        ? 'bg-gemini-pill text-gemini-pillText'
-                        : 'text-gemini-muted hover:text-gemini-text'
-                    }`}
-                  >
-                    All Students
-                  </button>
-                </div>
-                {activityForm.audience_mode === 'SELECTED' && (
-                  <div className="mt-2.5 max-h-28 space-y-1 overflow-y-auto">
-                    {roster.map((st) => {
-                      const ticked = selectedIds.includes(st.id);
-                      return (
-                        <label key={st.id} className="flex cursor-pointer items-center gap-2 rounded-xl px-2 py-1 text-xs hover:bg-gemini-hover">
-                          <input
-                            type="checkbox"
-                            checked={ticked}
-                            onChange={() => toggleSelect(st.id)}
-                            className="h-4 w-4 accent-purple-600"
-                          />
-                          <span>{st.name}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {activityForm.type === 'Photo' && (
-                <div className="space-y-2 rounded-2xl border border-gemini-border bg-gemini-surfaceAlt p-3">
-                  <label className="block text-xs font-medium text-gemini-muted">Photo or Video</label>
-                  <input
-                    type="file"
-                    accept="image/*,video/*"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      const isVideo = file.type.startsWith('video/');
-                      try {
-                        const uploaded = await uploadMediaFile(file, isVideo ? 'VIDEO' : 'PHOTO', 'TEACHER');
-                        setActivityForm((prev) => ({
-                          ...prev,
-                          media_id: uploaded.media_id,
-                          photo_url: isVideo ? '' : uploaded.signed_url,
-                          video_url: isVideo ? uploaded.signed_url : '',
-                        }));
-                      } catch (err) {
-                        showBanner('error', err instanceof Error ? err.message : 'Media upload failed.');
-                      }
-                    }}
-                    className="w-full text-xs text-gemini-muted"
-                  />
-                  <input
-                    placeholder="Or paste photo URL..."
-                    value={activityForm.photo_url}
-                    onChange={(e) => setActivityForm({ ...activityForm, photo_url: e.target.value, video_url: '' })}
-                    className="w-full rounded-xl border border-gemini-border bg-gemini-bg px-3 py-2 text-xs focus:outline-none"
-                  />
-                </div>
-              )}
-              <input
-                placeholder="Notes (e.g. Finished lunch)"
-                value={activityForm.notes}
-                onChange={(e) => setActivityForm({ ...activityForm, notes: e.target.value })}
-                className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-gemini-muted">
+                Plan for {activeRoom} (All Class)
+              </label>
+              <textarea
+                rows={4}
+                required
+                placeholder="Write today's plan, schedule, or reminders for all parents in this room..."
+                value={planNotes}
+                onChange={(e) => setPlanNotes(e.target.value)}
+                className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt p-3 text-sm focus:outline-none focus:border-gemini-primary"
               />
-              {activityForm.type === 'Meal' && (
-                <input
-                  placeholder="Ingredients to check (e.g. peanuts, dairy)"
-                  value={activityForm.allergens}
-                  onChange={(e) => setActivityForm({ ...activityForm, allergens: e.target.value })}
-                  className="w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:outline-none"
-                />
-              )}
             </div>
-            <div className="mt-5 flex gap-2">
-              <button type="button" onClick={() => setActivityModalOpen(false)} className="min-h-[48px] flex-1 rounded-full bg-gemini-surface text-sm font-medium">
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPlanModalOpen(false);
+                  setPlanNotes('');
+                }}
+                className="min-h-[44px] flex-1 rounded-full bg-gemini-surface text-sm font-medium"
+              >
                 Cancel
               </button>
-              <button type="submit" className="min-h-[48px] flex-1 rounded-full bg-gemini-pill text-sm font-medium text-gemini-pillText">
-                Save
+              <button
+                type="submit"
+                className="min-h-[44px] flex-1 rounded-full bg-gemini-pill text-sm font-medium text-gemini-pillText"
+              >
+                Share Plan
               </button>
             </div>
           </form>
@@ -1621,6 +2007,181 @@ export default function TeacherPortalPage() {
       )}
       </>
       )}
+      {/* Modal: Edit Message Confirmation */}
+      {editingItemId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleEditMessage(editingItemId);
+            }}
+            className="w-full max-w-md rounded-4xl bg-gemini-elevated p-6 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-medium">Edit Message</h3>
+              <button
+                type="button"
+                onClick={() => setEditingItemId(null)}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-gemini-surface"
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-gemini-muted">
+              Confirm your changes (messages can only be edited within 5 minutes of sending).
+            </p>
+            <textarea
+              rows={3}
+              required
+              value={editDraftText}
+              onChange={(e) => setEditDraftText(e.target.value)}
+              className="mt-4 w-full rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-4 py-2.5 text-sm focus:border-gemini-primary focus:outline-none"
+              autoFocus
+            />
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingItemId(null)}
+                className="min-h-[44px] flex-1 rounded-full bg-gemini-surface text-sm font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="min-h-[44px] flex-1 rounded-full bg-emerald-600 text-sm font-medium text-white hover:bg-emerald-700"
+              >
+                Save Changes
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Delete Message Confirmation */}
+      {confirmDeleteItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="w-full max-w-md rounded-4xl bg-gemini-elevated p-6 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-medium">Delete Message?</h3>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteItem(null)}
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-gemini-surface"
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+            <p className="mt-2 text-xs text-gemini-muted">
+              This will replace the message with your name showing who deleted it.
+            </p>
+            <div className="mt-3 rounded-2xl border border-gemini-border bg-gemini-surfaceAlt px-3.5 py-2.5 text-xs text-gemini-text">
+              {confirmDeleteItem.preview}
+            </div>
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteItem(null)}
+                className="min-h-[44px] flex-1 rounded-full bg-gemini-surface text-sm font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetId = confirmDeleteItem.id;
+                  setConfirmDeleteItem(null);
+                  void handleDeleteMessage(targetId);
+                }}
+                className="min-h-[44px] flex-1 rounded-full bg-red-600 text-sm font-medium text-white hover:bg-red-700"
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Student Parent Contact & Call */}
+      {contactStudent && (
+        <div
+          onClick={() => setContactStudent(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-4 rounded-4xl bg-gemini-elevated p-6 shadow-xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-gemini-text">{contactStudent.name}</h3>
+                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-gemini-muted">
+                  <span>{activeRoom}</span>
+                  <span>·</span>
+                  <span>{contactStudent.status}</span>
+                  <AllergyBadge allergens={contactStudent.allergies} />
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setContactStudent(null)}
+                aria-label="Close modal"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gemini-surface hover:bg-gemini-hover"
+              >
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="text-xs font-semibold uppercase tracking-wide text-gemini-muted">
+                Parent / Guardian Contacts
+              </div>
+              {(() => {
+                const contacts =
+                  contactStudent.parents.length > 0
+                    ? contactStudent.parents
+                    : contactStudent.approvedPickups.filter((p) => Boolean(p.phone));
+                if (contacts.length === 0) {
+                  return (
+                    <div className="rounded-2xl border border-dashed border-gemini-border p-4 text-center text-xs text-gemini-muted">
+                      No parent phone number linked for this student yet.
+                    </div>
+                  );
+                }
+                return contacts.map((p) => (
+                  <div
+                    key={p.id}
+                    className="flex items-center justify-between gap-3 rounded-2xl border border-gemini-border bg-gemini-surface p-3.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-sm font-semibold text-gemini-text">
+                          {p.name}
+                        </span>
+                        <span className="rounded-full bg-purple-500/10 px-2 py-0.5 text-[10px] font-semibold capitalize text-purple-700 dark:text-purple-300">
+                          {p.relation.toLowerCase()}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 font-mono text-xs text-gemini-muted">
+                        {p.phone || 'No phone number'}
+                      </div>
+                    </div>
+                    {p.phone && (
+                      <a
+                        href={`tel:${p.phone}`}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700"
+                      >
+                        <Icon name="call" size={15} />
+                        <span>Call</span>
+                      </a>
+                    )}
+                  </div>
+                ));
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
+
       {lightboxPhoto && (() => {
         const photos = roomFeedItems
           .filter((i) => i.room === activeRoom && Boolean(i.photoUrl))

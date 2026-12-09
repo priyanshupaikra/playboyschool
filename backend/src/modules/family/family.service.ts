@@ -102,22 +102,40 @@ export class FamilyService {
         : [];
       const roomIds = assignments.map((a) => a.roomId);
 
-      const items = await tx.feedItem.findMany({
-        where: {
-          organizationId: ctx.orgId,
-          ...(ctx.branchId ? { branchId: ctx.branchId } : {}),
-          visibility: ActivityVisibility.FAMILY,
-          status: ActivityStatus.APPROVED,
-          ...(cursor ? { createdAt: { lt: new Date(cursor) } } : {}),
-          OR: [
-            { audienceScope: AudienceScope.BRANCH },
-            { audienceScope: AudienceScope.STUDENT, studentId: { in: studentIds.length ? studentIds : ['00000000-0000-0000-0000-000000000000'] } },
-            { audienceScope: AudienceScope.ROOM, roomId: { in: roomIds.length ? roomIds : ['00000000-0000-0000-0000-000000000000'] } },
-          ],
-        },
-        orderBy: { createdAt: 'desc' },
-        take: limit + 1,
-      });
+      const linkedStudents = studentIds.length
+        ? await tx.student.findMany({
+            where: { id: { in: studentIds } },
+            select: { id: true, firstName: true, lastName: true, createdAt: true },
+          })
+        : [];
+      const studentNameMap = new Map(
+        linkedStudents.map((s) => [s.id, `${s.firstName} ${s.lastName}`.trim()]),
+      );
+      const earliestOnboardAt = linkedStudents.length
+        ? new Date(Math.min(...linkedStudents.map((s) => s.createdAt.getTime())))
+        : null;
+
+      const items = earliestOnboardAt
+        ? await tx.feedItem.findMany({
+            where: {
+              organizationId: ctx.orgId,
+              ...(ctx.branchId ? { branchId: ctx.branchId } : {}),
+              visibility: ActivityVisibility.FAMILY,
+              status: ActivityStatus.APPROVED,
+              createdAt: {
+                gte: earliestOnboardAt,
+                ...(cursor ? { lt: new Date(cursor) } : {}),
+              },
+              OR: [
+                { audienceScope: AudienceScope.BRANCH },
+                { audienceScope: AudienceScope.STUDENT, studentId: { in: studentIds.length ? studentIds : ['00000000-0000-0000-0000-000000000000'] } },
+                { audienceScope: AudienceScope.ROOM, roomId: { in: roomIds.length ? roomIds : ['00000000-0000-0000-0000-000000000000'] } },
+              ],
+            },
+            orderBy: { createdAt: 'desc' },
+            take: limit + 1,
+          })
+        : [];
 
       const hasMore = items.length > limit;
       const sliced = hasMore ? items.slice(0, limit) : items;
@@ -142,16 +160,6 @@ export class FamilyService {
           })
         : [];
       const authorMap = new Map(authors.map((a) => [a.id, a.fullName]));
-
-      const linkedStudents = studentIds.length
-        ? await tx.student.findMany({
-            where: { id: { in: studentIds } },
-            select: { id: true, firstName: true, lastName: true, createdAt: true },
-          })
-        : [];
-      const studentNameMap = new Map(
-        linkedStudents.map((s) => [s.id, `${s.firstName} ${s.lastName}`.trim()]),
-      );
 
       const allStudentGuardianships = studentIds.length
         ? await tx.guardianship.findMany({
@@ -186,19 +194,41 @@ export class FamilyService {
       );
 
       // Recent attendance (Check-In / Check-Out) events strictly for linked students
-      const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
       const attendanceEvents = studentIds.length
         ? await tx.attendanceEvent.findMany({
             where: {
               organizationId: ctx.orgId,
               studentId: { in: studentIds },
               type: { in: ['CHECK_IN', 'CHECK_OUT'] },
-              occurredAt: { gte: sevenDaysAgo },
             },
             orderBy: { occurredAt: 'desc' },
-            take: 30,
+            take: 50,
           })
         : [];
+
+      const attStaffIds = Array.from(
+        new Set(attendanceEvents.map((ev) => ev.staffId).filter((id): id is string => Boolean(id))),
+      );
+      const attStaffUsers = attStaffIds.length
+        ? await tx.user.findMany({
+            where: { id: { in: attStaffIds } },
+            select: { id: true, fullName: true },
+          })
+        : [];
+      const attStaffMap = new Map(attStaffUsers.map((u) => [u.id, u.fullName]));
+
+      const attRoomIds = Array.from(
+        new Set(attendanceEvents.map((ev) => ev.roomId).filter((id): id is string => Boolean(id))),
+      ).filter((id) => !roomMap.has(id));
+      if (attRoomIds.length > 0) {
+        const extraRooms = await tx.room.findMany({
+          where: { id: { in: attRoomIds } },
+          select: { id: true, name: true },
+        });
+        for (const r of extraRooms) {
+          roomMap.set(r.id, r.name);
+        }
+      }
 
       const onboardingEvents = [
         ...linkedStudents.map((s) => {
@@ -267,6 +297,8 @@ export class FamilyService {
           student_name: studentNameMap.get(ev.studentId) ?? 'Student',
           event_type: ev.type,
           occurred_at: ev.occurredAt,
+          room_name: ev.roomId ? roomMap.get(ev.roomId) ?? null : null,
+          staff_name: ev.staffId ? attStaffMap.get(ev.staffId) ?? null : null,
         })),
         onboarding_events: onboardingEvents,
         next_cursor: hasMore ? sliced[sliced.length - 1].createdAt.toISOString() : null,

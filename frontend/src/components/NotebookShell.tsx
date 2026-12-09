@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import React, { useEffect, useRef, useState } from 'react';
 import { apiFetch, getSession, setSession } from '../lib/api';
+import { useRealtimeSync } from '../lib/useRealtimeSync';
 import { Icon } from './Icon';
 import { useTheme } from './Providers';
 
@@ -92,6 +93,7 @@ export function NotebookShell({
     x: number;
   } | null>(null);
   const [mobileDrawer, setMobileDrawer] = useState<null | 'left' | 'right'>(null);
+  useRealtimeSync(true);
   const [openMenu, setOpenMenu] = useState<null | 'portal' | 'settings' | 'apps' | 'avatar' | 'bell'>(null);
   const [usageModalOpen, setUsageModalOpen] = useState(false);
   const [userSettingsOpen, setUserSettingsOpen] = useState(false);
@@ -245,7 +247,11 @@ export function NotebookShell({
             : '/login';
 
   return (
-    <div className="flex min-h-screen flex-col bg-gemini-bg text-gemini-text lg:h-screen lg:overflow-hidden">
+    <div
+      className={`flex flex-col bg-gemini-bg text-gemini-text ${
+        flush ? 'h-screen overflow-hidden' : 'min-h-screen lg:h-screen lg:overflow-hidden'
+      }`}
+    >
       {/* Top Header */}
       <header ref={headerRef} className="sticky top-0 z-30 flex h-16 items-center justify-between gap-2 border-b border-gemini-border/60 bg-gemini-elevated/95 px-3 backdrop-blur-sm sm:gap-3 sm:px-4 md:px-6">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
@@ -510,7 +516,11 @@ export function NotebookShell({
       )}
 
       {/* Main 3-Column NotebookLM Workspace */}
-      <div className="mx-auto flex w-full max-w-[1600px] flex-1 gap-4 px-3 pb-4 pt-1 sm:px-4 md:px-6 lg:min-h-0 lg:overflow-hidden">
+      <div
+        className={`mx-auto flex w-full max-w-[1600px] flex-1 gap-4 px-3 pb-4 pt-1 sm:px-4 md:px-6 ${
+          flush ? 'min-h-0 overflow-hidden' : 'lg:min-h-0 lg:overflow-hidden'
+        }`}
+      >
         {/* Desktop Left Rail */}
         {leftRail && (
           <aside
@@ -573,7 +583,7 @@ export function NotebookShell({
         )}
 
         {/* Center Canvas */}
-        <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-3xl border border-gemini-border bg-gemini-bg lg:min-h-0">
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-3xl border border-gemini-border bg-gemini-bg">
           <div
             className={
               flush

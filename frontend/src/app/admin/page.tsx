@@ -1379,12 +1379,15 @@ export default function AdminPortalPage() {
       }
     >
       {actionToast && (
-        <div className="mb-4 flex items-center justify-between rounded-2xl bg-gemini-pill px-4 py-2.5 text-sm text-gemini-pillText">
+        <div
+          role="status"
+          className="fixed left-1/2 top-4 z-50 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center justify-between gap-3 rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-medium text-white shadow-xl"
+        >
           <span className="flex items-center gap-2">
             <Icon name="check_circle" size={18} filled />
             <span>{actionToast}</span>
           </span>
-          <button type="button" onClick={() => setActionToast(null)}>
+          <button type="button" onClick={() => setActionToast(null)} aria-label="Dismiss notification">
             <Icon name="close" size={16} />
           </button>
         </div>

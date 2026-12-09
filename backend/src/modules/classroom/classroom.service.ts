@@ -194,6 +194,8 @@ export class ClassroomService {
           type: string;
           room_id: string;
           occurred_at: Date;
+          staff_id: string;
+          is_mine: boolean;
           author_name: string;
           data: Record<string, unknown>;
           student_names: string[];
@@ -231,6 +233,8 @@ export class ClassroomService {
           type: act.type,
           room_id: act.roomId,
           occurred_at: act.occurredAt,
+          staff_id: act.staffId,
+          is_mine: act.staffId === ctx.userId,
           author_name: staffMap.get(act.staffId) ?? 'Class Teacher',
           data,
           student_names: [studentName],
@@ -240,6 +244,77 @@ export class ClassroomService {
       }
 
       return { activities: Array.from(grouped.values()) };
+    });
+  }
+
+  async pinActivity(ctx: TenantContext, id: string, durationHours: 0 | 1 | 6 | 12 | 24 | 720) {
+    return this.prisma.withTenantContext(ctx, async (tx) => {
+      const existing = await tx.activity.findFirst({
+        where: { id, organizationId: ctx.orgId, deletedAt: null },
+      });
+      if (!existing) {
+        throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Activity not found.');
+      }
+
+      const pinnedUntil =
+        durationHours > 0
+          ? new Date(Date.now() + durationHours * 3600 * 1000).toISOString()
+          : null;
+
+      const batchActivities = existing.clientEventId
+        ? await tx.activity.findMany({
+            where: {
+              organizationId: ctx.orgId,
+              clientEventId: existing.clientEventId,
+              deletedAt: null,
+            },
+          })
+        : [existing];
+
+      const activityIds = batchActivities.map((a) => a.id);
+      for (const act of batchActivities) {
+        const prevData = (act.data ?? {}) as Record<string, unknown>;
+        await tx.activity.update({
+          where: { id: act.id },
+          data: {
+            data: {
+              ...prevData,
+              pinned_until: pinnedUntil,
+            } as Prisma.InputJsonValue,
+          },
+        });
+      }
+
+      const feedItems = await tx.feedItem.findMany({
+        where: {
+          organizationId: ctx.orgId,
+          sourceRef: { in: activityIds },
+        },
+      });
+      for (const fi of feedItems) {
+        const prevPayload = (fi.payload ?? {}) as Record<string, unknown>;
+        await tx.feedItem.update({
+          where: { id: fi.id },
+          data: {
+            payload: {
+              ...prevPayload,
+              pinned_until: pinnedUntil,
+            } as Prisma.InputJsonValue,
+          },
+        });
+      }
+
+      this.realtime.emit('feed.new', ctx.orgId, existing.branchId, {
+        action: pinnedUntil ? 'pinned' : 'unpinned',
+        activity_id: id,
+        room_id: existing.roomId,
+        pinned_until: pinnedUntil,
+      });
+
+      return {
+        id,
+        pinned_until: pinnedUntil,
+      };
     });
   }
 
@@ -257,18 +332,78 @@ export class ClassroomService {
       }
 
       const ageMs = Date.now() - existing.occurredAt.getTime();
-      if (ageMs > 15 * 60 * 1000 && ctx.role === 'TEACHER') {
+      if (ageMs > 5 * 60 * 1000) {
         throw new ApiException(
           HttpStatus.FORBIDDEN,
           'FORBIDDEN_ROLE',
-          '15-minute edit window has expired.',
+          '5-minute edit window has expired.',
         );
       }
 
-      return tx.activity.update({
-        where: { id },
-        data: { data: data as Prisma.InputJsonValue },
+      const existingData = (existing.data ?? {}) as Record<string, unknown>;
+      if (existingData.deleted_by_name) {
+        throw new ApiException(
+          HttpStatus.BAD_REQUEST,
+          'VALIDATION_ERROR',
+          'Deleted message cannot be edited.',
+        );
+      }
+
+      const batchActivities = existing.clientEventId
+        ? await tx.activity.findMany({
+            where: {
+              organizationId: ctx.orgId,
+              clientEventId: existing.clientEventId,
+              deletedAt: null,
+            },
+          })
+        : [existing];
+
+      const editedAt = new Date().toISOString();
+      const activityIds = batchActivities.map((a) => a.id);
+      let updatedPrimary = existing;
+
+      for (const act of batchActivities) {
+        const prevData = (act.data ?? {}) as Record<string, unknown>;
+        const nextData = {
+          ...prevData,
+          ...data,
+          edited_at: editedAt,
+        };
+        const upd = await tx.activity.update({
+          where: { id: act.id },
+          data: { data: nextData as Prisma.InputJsonValue },
+        });
+        if (act.id === id) updatedPrimary = upd;
+      }
+
+      const feedItems = await tx.feedItem.findMany({
+        where: {
+          organizationId: ctx.orgId,
+          sourceRef: { in: activityIds },
+        },
       });
+      for (const fi of feedItems) {
+        const prevPayload = (fi.payload ?? {}) as Record<string, unknown>;
+        await tx.feedItem.update({
+          where: { id: fi.id },
+          data: {
+            payload: {
+              ...prevPayload,
+              ...data,
+              edited_at: editedAt,
+            } as Prisma.InputJsonValue,
+          },
+        });
+      }
+
+      this.realtime.emit('feed.new', ctx.orgId, existing.branchId, {
+        action: 'edited',
+        activity_id: id,
+        room_id: existing.roomId,
+      });
+
+      return updatedPrimary;
     });
   }
 
@@ -281,17 +416,81 @@ export class ClassroomService {
         throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Activity not found.');
       }
 
-      await tx.activity.update({
-        where: { id },
-        data: { deletedAt: new Date() },
+      const deleter = await tx.user.findUnique({
+        where: { id: ctx.userId },
+        select: { fullName: true },
       });
+      const deleterName = deleter?.fullName || 'Teacher';
+      const deletedAtIso = new Date().toISOString();
+
+      const batchActivities = existing.clientEventId
+        ? await tx.activity.findMany({
+            where: {
+              organizationId: ctx.orgId,
+              clientEventId: existing.clientEventId,
+              deletedAt: null,
+            },
+          })
+        : [existing];
+
+      const activityIds = batchActivities.map((a) => a.id);
+      for (const act of batchActivities) {
+        const prevData = (act.data ?? {}) as Record<string, unknown>;
+        await tx.activity.update({
+          where: { id: act.id },
+          data: {
+            data: {
+              audience_mode: prevData.audience_mode,
+              title: 'Message Deleted',
+              notes: `Message deleted by ${deleterName}`,
+              deleted_by_name: deleterName,
+              deleted_at: deletedAtIso,
+              pinned_until: null,
+            } as Prisma.InputJsonValue,
+          },
+        });
+      }
+
+      const feedItems = await tx.feedItem.findMany({
+        where: {
+          organizationId: ctx.orgId,
+          sourceRef: { in: activityIds },
+        },
+      });
+      for (const fi of feedItems) {
+        const prevPayload = (fi.payload ?? {}) as Record<string, unknown>;
+        await tx.feedItem.update({
+          where: { id: fi.id },
+          data: {
+            mediaIds: [],
+            payload: {
+              audience_mode: prevPayload.audience_mode,
+              title: 'Message Deleted',
+              notes: `Message deleted by ${deleterName}`,
+              deleted_by_name: deleterName,
+              deleted_at: deletedAtIso,
+              pinned_until: null,
+            } as Prisma.InputJsonValue,
+          },
+        });
+      }
 
       await this.audit.logTx(tx, ctx, {
         entityType: 'activity',
         entityId: id,
         action: 'ACTIVITY_SOFT_DELETED',
         beforeState: { type: existing.type, student_id: existing.studentId },
+        afterState: { deleted_by_name: deleterName },
       });
+
+      this.realtime.emit('feed.new', ctx.orgId, existing.branchId, {
+        action: 'deleted',
+        activity_id: id,
+        room_id: existing.roomId,
+        deleted_by_name: deleterName,
+      });
+
+      return { id, deleted_by_name: deleterName };
     });
   }
 

@@ -20,6 +20,7 @@ import {
   CreateIncidentSchema,
   MediaUploadUrlSchema,
   MilestoneSchema,
+  PinActivitySchema,
   UpdateActivitySchema,
 } from './classroom.schemas';
 import { ClassroomService } from './classroom.service';
@@ -60,9 +61,20 @@ export class ClassroomController {
   }
 
   @Delete('activities/:id')
-  @HttpCode(HttpStatus.NO_CONTENT)
-  async deleteActivity(@Tenant() ctx: TenantContext, @Param('id') id: string) {
-    await this.classroomService.deleteActivity(ctx, id);
+  @HttpCode(HttpStatus.OK)
+  deleteActivity(@Tenant() ctx: TenantContext, @Param('id') id: string) {
+    return this.classroomService.deleteActivity(ctx, id);
+  }
+
+  @Post('activities/:id/pin')
+  @HttpCode(HttpStatus.OK)
+  pinActivity(
+    @Tenant() ctx: TenantContext,
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(PinActivitySchema))
+    body: ReturnType<typeof PinActivitySchema.parse>,
+  ) {
+    return this.classroomService.pinActivity(ctx, id, body.duration_hours);
   }
 
   @Post('media/upload-url')

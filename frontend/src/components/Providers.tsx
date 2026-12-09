@@ -64,6 +64,12 @@ export function Providers({ children }: { children: React.ReactNode }) {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
+  useEffect(() => {
+    if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+    }
+  }, []);
+
   const setTheme = (mode: ThemeMode) => {
     setThemeState(mode);
     window.localStorage.setItem('xorbay_theme', mode);

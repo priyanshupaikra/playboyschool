@@ -58,3 +58,14 @@ export const CreateIncidentSchema = z.object({
 export const CreateIncidentAddendumSchema = z.object({
   note: z.string().min(1),
 });
+
+export const PinActivitySchema = z.object({
+  duration_hours: z.union([
+    z.literal(0),
+    z.literal(1),
+    z.literal(6),
+    z.literal(12),
+    z.literal(24),
+    z.literal(720),
+  ]),
+});

@@ -22,12 +22,14 @@ export default function FamilyPortalPage() {
   const [checkinPin, setCheckinPin] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [activeChannel, setActiveChannel] = useState<'ADMIN' | 'TEACHER_STAFF'>('TEACHER_STAFF');
-  const [feedFilter, setFeedFilter] = useState<'ALL' | 'IN_OUT' | 'ACTIVITIES' | 'PHOTOS' | 'VIDEOS'>('ALL');
+  const [feedFilter, setFeedFilter] = useState<'ALL' | 'PHOTOS' | 'VIDEOS'>('ALL');
   const [chatInput, setChatInput] = useState('');
   const [chatPhotoDraft, setChatPhotoDraft] = useState<string | null>(null);
   const [sendingChat, setSendingChat] = useState(false);
+  const sendingChatRef = useRef(false);
   const chatFileInputRef = useRef<HTMLInputElement>(null);
   const chatMessagesEndRef = useRef<HTMLDivElement>(null);
+  const feedEndRef = useRef<HTMLDivElement>(null);
   const [chatMessages, setChatMessages] = useState<
     Array<{ id: string; sender_name: string; sender_role: string; body: string; is_mine?: boolean; createdAt?: string }>
   >([]);
@@ -99,6 +101,8 @@ export default function FamilyPortalPage() {
           student_name: string;
           event_type: 'CHECK_IN' | 'CHECK_OUT';
           occurred_at: string;
+          room_name?: string | null;
+          staff_name?: string | null;
         }>;
         onboarding_events?: Array<{
           id: string;
@@ -165,6 +169,15 @@ export default function FamilyPortalPage() {
   const liveChatMessages = messagesQuery.data?.messages;
   const lastLiveChatMessageId = liveChatMessages?.[liveChatMessages.length - 1]?.id ?? null;
 
+  const liveFeedCount = feedQuery.data?.items?.length ?? 0;
+  const liveAttCount = feedQuery.data?.attendance_events?.length ?? 0;
+
+  useEffect(() => {
+    if (tab === 'feed' && feedFilter === 'ALL') {
+      feedEndRef.current?.scrollIntoView?.({ behavior: 'auto', block: 'end' });
+    }
+  }, [tab, feedFilter, liveFeedCount, liveAttCount]);
+
   useEffect(() => {
     if (tab === 'chat') {
       chatMessagesEndRef.current?.scrollIntoView?.({ behavior: 'auto', block: 'end' });
@@ -172,9 +185,11 @@ export default function FamilyPortalPage() {
   }, [tab, activeChannel, activeThread?.id, liveChatMessages?.length, lastLiveChatMessageId]);
 
   const sendChatMessage = async (text: string) => {
+    if (sendingChatRef.current || sendingChat) return;
     const trimmed = text.trim();
     if (!trimmed && !chatPhotoDraft) return;
     const body = chatPhotoDraft ? `[PHOTO:${chatPhotoDraft}]${trimmed ? `\n${trimmed}` : ''}` : trimmed;
+    sendingChatRef.current = true;
     setSendingChat(true);
     try {
       let targetThread = activeThread;
@@ -200,6 +215,7 @@ export default function FamilyPortalPage() {
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to send message.');
     } finally {
+      sendingChatRef.current = false;
       setSendingChat(false);
     }
   };
@@ -404,7 +420,7 @@ export default function FamilyPortalPage() {
         })),
       ]}
       rightTitle="Quick Actions"
-      flush={tab === 'chat'}
+      flush={tab === 'chat' || tab === 'feed'}
       studioActions={studioActions}
       rightBanner={
         <div className="rounded-2xl bg-amber-50 p-3.5 text-xs text-amber-950 dark:bg-amber-950/50 dark:text-amber-100">
@@ -457,12 +473,15 @@ export default function FamilyPortalPage() {
       }
     >
       {toast && (
-        <div className="mb-4 flex items-center justify-between rounded-2xl bg-gemini-pill px-4 py-2.5 text-sm text-gemini-pillText">
+        <div
+          role="status"
+          className="fixed left-1/2 top-4 z-50 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center justify-between gap-3 rounded-2xl bg-emerald-600 px-4 py-3 text-sm font-medium text-white shadow-xl"
+        >
           <span className="flex items-center gap-2">
             <Icon name="check_circle" size={18} filled />
             <span>{toast}</span>
           </span>
-          <button type="button" onClick={() => setToast(null)}>
+          <button type="button" onClick={() => setToast(null)} aria-label="Dismiss notification">
             <Icon name="close" size={16} />
           </button>
         </div>
@@ -488,6 +507,13 @@ export default function FamilyPortalPage() {
           sortMs: number;
           photoUrl?: string | null;
           videoUrl?: string | null;
+          pinnedUntil?: string | null;
+          deletedByName?: string | null;
+          editedAt?: string | null;
+          eventType?: 'CHECK_IN' | 'CHECK_OUT';
+          roomName?: string | null;
+          staffName?: string | null;
+          isMilestone?: boolean;
         };
 
         const formatTimeStr = (iso: string) => {
@@ -528,14 +554,15 @@ export default function FamilyPortalPage() {
             icon: ob.kind === 'STUDENT_ONBOARD' ? 'celebration' : 'waving_hand',
             iconBg: 'bg-purple-500/15 text-purple-600 dark:text-purple-300',
             title: ob.title,
-            detail: '',
-            teacher: 'Xorbay Play School',
+            detail: ob.detail || ob.title,
+            teacher: '',
             audience: `For ${ob.student_name}`,
             isAllClass: false,
             timeLabel: formatTimeStr(ob.occurred_at),
             dateLabel: formatDateStr(ob.occurred_at),
             sortMs: new Date(ob.occurred_at).getTime() || 0,
             photoUrl: null,
+            isMilestone: true,
           })),
           ...liveAttendance.map((ev) => ({
             id: `att-${ev.id}`,
@@ -545,15 +572,18 @@ export default function FamilyPortalPage() {
               ev.event_type === 'CHECK_IN'
                 ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
                 : 'bg-amber-500/15 text-amber-600 dark:text-amber-300',
-            title: ev.event_type === 'CHECK_IN' ? `${ev.student_name} Checked In` : `${ev.student_name} Checked Out`,
-            detail: '',
-            teacher: '',
+            title: ev.student_name,
+            detail: [ev.room_name, ev.staff_name ? `by ${ev.staff_name}` : null].filter(Boolean).join(' · '),
+            teacher: ev.staff_name ?? '',
             audience: `For ${ev.student_name}`,
             isAllClass: false,
             timeLabel: formatTimeStr(ev.occurred_at),
             dateLabel: formatDateStr(ev.occurred_at),
             sortMs: new Date(ev.occurred_at).getTime() || 0,
             photoUrl: null,
+            eventType: ev.event_type,
+            roomName: ev.room_name ?? null,
+            staffName: ev.staff_name ?? null,
           })),
           ...liveItems.map((item) => {
             const payload = item.payload ?? {};
@@ -570,6 +600,8 @@ export default function FamilyPortalPage() {
                 ? payload.notes
                 : 'Logged by class teacher';
             const audience = item.audience_label || 'For Your Child';
+            const deletedByName =
+              typeof payload.deleted_by_name === 'string' ? payload.deleted_by_name : null;
             return {
               id: item.id,
               category: isPhoto ? ('PHOTOS' as const) : ('ACTIVITIES' as const),
@@ -583,37 +615,44 @@ export default function FamilyPortalPage() {
               timeLabel: formatTimeStr(item.createdAt),
               dateLabel: formatDateStr(item.createdAt),
               sortMs: new Date(item.createdAt).getTime() || 0,
-              photoUrl: item.photo_url ?? null,
-              videoUrl: item.video_url ?? null,
+              photoUrl: deletedByName ? null : (item.photo_url ?? null),
+              videoUrl: deletedByName ? null : (item.video_url ?? null),
+              pinnedUntil: typeof payload.pinned_until === 'string' ? payload.pinned_until : null,
+              deletedByName,
+              editedAt: typeof payload.edited_at === 'string' ? payload.edited_at : null,
             };
           }),
-        ].sort((a, b) => b.sortMs - a.sortMs);
+        ].sort((a, b) => a.sortMs - b.sortMs);
 
         const fallbackEntries: TimelineEntry[] = feedQuery.isLoading ? [] : entries;
 
-        const filteredEntries = fallbackEntries.filter((e) => {
-          const matchesFilter = feedFilter === 'ALL' || e.category === feedFilter;
-          const q = search.trim().toLowerCase();
-          const matchesSearch =
-            !q ||
-            e.title.toLowerCase().includes(q) ||
-            e.detail.toLowerCase().includes(q) ||
-            e.teacher.toLowerCase().includes(q) ||
-            e.audience.toLowerCase().includes(q);
-          return matchesFilter && matchesSearch;
-        });
+        const filteredEntries = fallbackEntries
+          .filter((e) => {
+            const matchesFilter = feedFilter === 'ALL' || e.category === feedFilter;
+            const q = search.trim().toLowerCase();
+            const matchesSearch =
+              !q ||
+              e.title.toLowerCase().includes(q) ||
+              e.detail.toLowerCase().includes(q) ||
+              e.teacher.toLowerCase().includes(q) ||
+              e.audience.toLowerCase().includes(q);
+            return matchesFilter && matchesSearch;
+          })
+          .sort((a, b) => a.sortMs - b.sortMs);
 
-        const latestAttendance = liveAttendance[0];
+        const recentAtt = liveAttendance[0];
+        const latestAttendance =
+          recentAtt && Date.now() - new Date(recentAtt.occurred_at).getTime() < 24 * 60 * 60 * 1000
+            ? recentAtt
+            : undefined;
 
         return (
-        <div className="space-y-5">
-          {/* Class Interaction & Today's In/Out Status Banner */}
-          <div className="hero-banner-gradient flex flex-col justify-between gap-4 rounded-3xl border border-gemini-border/60 p-5 sm:flex-row sm:items-center">
-            <div>
-              <h1 className="google-sans-flex text-2xl font-bold text-slate-800 dark:text-white">
-                Class Interaction &amp; Timeline
-              </h1>
-            </div>
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {/* Fixed Top Header: Class Interaction & Today's In/Out Status (same layout as Teacher) */}
+          <div className="hero-banner-gradient flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-gemini-border px-5 py-3.5">
+            <h1 className="google-sans-flex text-xl font-bold text-slate-800 dark:text-white">
+              Class Interaction &amp; Timeline
+            </h1>
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full bg-gemini-elevated px-3.5 py-2 text-xs font-semibold text-gemini-text shadow-sm">
                 {(() => {
@@ -658,13 +697,11 @@ export default function FamilyPortalPage() {
             </div>
           </div>
 
-          {/* Timeline Filter Pills */}
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Fixed Filter Pill Bar */}
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-gemini-border bg-gemini-elevated px-5 py-2.5">
             {(
               [
                 { id: 'ALL', label: 'All Updates', icon: 'timeline' },
-                { id: 'IN_OUT', label: 'In / Out', icon: 'swap_horiz' },
-                { id: 'ACTIVITIES', label: 'Activities', icon: 'stars' },
                 { id: 'PHOTOS', label: 'Photos', icon: 'photo_camera' },
                 { id: 'VIDEOS', label: 'Videos', icon: 'videocam' },
               ] as const
@@ -685,6 +722,25 @@ export default function FamilyPortalPage() {
             ))}
           </div>
 
+          {/* Pinned Message Banner (from Teacher) */}
+          {feedFilter === 'ALL' && (() => {
+            const nowMs = Date.now();
+            const pinnedEntry = entries.find(
+              (e) => !e.deletedByName && e.pinnedUntil && new Date(e.pinnedUntil).getTime() > nowMs,
+            );
+            if (!pinnedEntry) return null;
+            return (
+              <div className="flex shrink-0 items-center gap-2.5 border-b border-gemini-border bg-gemini-surfaceAlt px-5 py-2 text-xs">
+                <Icon name="keep" size={16} className="shrink-0 text-gemini-primary" />
+                <div className="min-w-0 flex-1 truncate">
+                  <span className="font-semibold text-gemini-text">Pinned by {pinnedEntry.teacher}: </span>
+                  <span className="text-gemini-muted">{pinnedEntry.detail || pinnedEntry.title}</span>
+                </div>
+              </div>
+            );
+          })()}
+
+          <div className="min-h-0 flex-1 overflow-y-auto p-5">
           {feedFilter === 'PHOTOS' || feedFilter === 'VIDEOS' ? (
             <MediaMasonryGallery
               items={entries
@@ -702,91 +758,100 @@ export default function FamilyPortalPage() {
               hideHeader
               searchQuery={search}
             />
+          ) : filteredEntries.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-gemini-border bg-gemini-elevated px-6 py-12 text-center">
+              <Icon name="forum" size={32} className="mb-2 text-gemini-muted" />
+              <p className="text-sm font-medium text-gemini-text">No updates yet</p>
+              <p className="mt-1 text-xs text-gemini-muted">
+                Classroom messages and updates will appear here.
+              </p>
+            </div>
           ) : (
-          <div className="relative space-y-4 border-l-2 border-dashed border-gemini-border pl-6">
+          <div className="space-y-2.5">
             {filteredEntries.map((item, idx) => {
               const showDateHeader = idx === 0 || filteredEntries[idx - 1].dateLabel !== item.dateLabel;
               return (
               <React.Fragment key={item.id}>
                 {showDateHeader && item.dateLabel && (
-                  <div className="relative -ml-6 pb-1 pt-1">
-                    <span className="inline-flex items-center rounded-full border border-gemini-border bg-gemini-surface px-3.5 py-1 font-mono text-[11px] font-semibold text-gemini-muted">
+                  <div className="flex justify-center py-1">
+                    <span className="rounded-full border border-gemini-border bg-gemini-surface px-3 py-0.5 font-mono text-[11px] font-medium text-gemini-muted">
                       {item.dateLabel}
                     </span>
                   </div>
                 )}
-              <div className="relative">
-                {/* Timeline Node Dot */}
-                <span className="absolute -left-[31px] top-4 flex h-4 w-4 items-center justify-center rounded-full border-2 border-gemini-bg bg-gemini-primary" />
 
-                <div className="rounded-3xl border border-gemini-border bg-gemini-elevated p-4 shadow-sm transition hover:border-gemini-primary/60">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-3">
-                      <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl ${item.iconBg}`}>
-                        <Icon name={item.icon} size={20} />
-                      </span>
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-bold text-gemini-text">{item.title}</span>
-                          {item.category !== 'IN_OUT' && (
-                            <span
-                              className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
-                                item.isAllClass
-                                  ? 'bg-purple-500/15 text-purple-700 dark:text-purple-300'
-                                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                              }`}
-                            >
-                              {item.audience}
-                            </span>
-                          )}
+                {item.category === 'IN_OUT' ? (
+                  <div className="flex justify-center py-0.5">
+                    <span className="rounded-full bg-gemini-surface px-3.5 py-1 text-[11px] font-medium text-gemini-muted">
+                      {item.title} · {item.eventType === 'CHECK_IN' ? 'In' : 'Out'} · <span className="font-mono">{item.timeLabel}</span>
+                    </span>
+                  </div>
+                ) : item.isMilestone ? (
+                  <div className="flex justify-center py-0.5">
+                    <span className="rounded-full bg-gemini-surface px-3.5 py-1 text-[11px] font-medium text-gemini-muted">
+                      {item.title} · <span className="font-mono">{item.timeLabel}</span>
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-start">
+                    <div className="max-w-[88%] rounded-2xl rounded-tl-sm border border-gemini-border bg-gemini-elevated px-3.5 py-2.5 shadow-sm sm:max-w-[75%]">
+                      {item.deletedByName ? (
+                        <div className="flex items-center gap-1.5 text-xs italic text-gemini-muted">
+                          <Icon name="block" size={14} />
+                          <span>Message deleted by {item.deletedByName}</span>
                         </div>
-                        {item.category !== 'IN_OUT' && item.teacher && (
-                          <div className="mt-0.5 text-[11px] text-gemini-muted">
-                            Shared by <span className="font-medium text-gemini-text">{item.teacher}</span>
-                          </div>
+                      ) : (
+                      <>
+                      <div className="mb-1 text-[11px] font-semibold text-gemini-primary">
+                        {item.teacher || 'Class Teacher'}
+                      </div>
+
+                      {item.detail && (
+                        <p className="text-sm leading-snug text-gemini-text">{item.detail}</p>
+                      )}
+
+                      {item.photoUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setLightboxPhoto(item.photoUrl!)}
+                          className="mt-2 inline-block max-w-[240px] overflow-hidden rounded-xl border border-gemini-border bg-gemini-surfaceAlt text-left transition hover:opacity-95"
+                        >
+                          <img
+                            loading="lazy"
+                            src={item.photoUrl}
+                            alt={item.title}
+                            className="max-h-56 w-auto object-contain"
+                          />
+                        </button>
+                      )}
+                      {item.videoUrl && (
+                        <div className="mt-2 inline-block max-w-[260px] overflow-hidden rounded-xl border border-gemini-border bg-gemini-surfaceAlt">
+                          <video
+                            src={item.videoUrl}
+                            controls
+                            className="max-h-56 w-full"
+                          />
+                        </div>
+                      )}
+                      </>
+                      )}
+
+                      <div className="mt-1 flex items-center justify-end gap-1 font-mono text-[10px] text-gemini-muted">
+                        {item.editedAt && !item.deletedByName && (
+                          <span className="italic">edited</span>
                         )}
+                        <span>{item.timeLabel}</span>
                       </div>
                     </div>
-
-                    <div className="text-right font-mono text-[11px] font-semibold text-gemini-text">
-                      {item.timeLabel}
-                    </div>
                   </div>
-
-                  {item.category !== 'IN_OUT' && item.detail && (
-                    <p className="mt-2.5 text-sm leading-relaxed text-gemini-muted">{item.detail}</p>
-                  )}
-
-                  {item.photoUrl && (
-                    <button
-                      type="button"
-                      onClick={() => setLightboxPhoto(item.photoUrl!)}
-                      className="mt-2.5 inline-block max-w-[260px] overflow-hidden rounded-2xl border border-gemini-border bg-gemini-surfaceAlt text-left transition hover:opacity-95"
-                    >
-                      <img
-                        loading="lazy"
-                        src={item.photoUrl}
-                        alt={item.title}
-                        className="max-h-60 w-auto object-contain"
-                      />
-                    </button>
-                  )}
-                  {item.videoUrl && (
-                    <div className="mt-2.5 inline-block max-w-[280px] overflow-hidden rounded-2xl border border-gemini-border bg-gemini-surfaceAlt">
-                      <video
-                        src={item.videoUrl}
-                        controls
-                        className="max-h-60 w-full"
-                      />
-                    </div>
-                  )}
-                </div>
-              </div>
+                )}
               </React.Fragment>
               );
             })}
+            <div ref={feedEndRef} />
           </div>
           )}
+          </div>
         </div>
         );
       })()}

@@ -396,17 +396,16 @@ export default function SuperAdminPage() {
     >
       {toast && (
         <div
-          className={`mb-4 flex items-center justify-between rounded-2xl px-4 py-2.5 text-sm ${
-            toast.type === 'err'
-              ? 'bg-allergy text-white'
-              : 'bg-gemini-pill text-gemini-pillText'
+          role={toast.type === 'err' ? 'alert' : 'status'}
+          className={`fixed left-1/2 top-4 z-50 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 items-center justify-between gap-3 rounded-2xl px-4 py-3 text-sm font-medium text-white shadow-xl ${
+            toast.type === 'err' ? 'bg-red-600' : 'bg-emerald-600'
           }`}
         >
           <span className="flex items-center gap-2">
             <Icon name={toast.type === 'err' ? 'warning' : 'check_circle'} size={18} filled />
             <span>{toast.text}</span>
           </span>
-          <button type="button" onClick={() => setToast(null)}>
+          <button type="button" onClick={() => setToast(null)} aria-label="Dismiss notification">
             <Icon name="close" size={16} />
           </button>
         </div>
